@@ -34,7 +34,40 @@ pip install '.[validation]'
 
 要求 Python 3.11+（在 Linux 上为目标环境，Windows 仅用于开发验证）。无任何 API Key。
 
-## 60 秒上手
+## 创建通用生信项目
+
+在已安装 BioFlow 的环境中，每个项目单独运行一次初始化。用绝对路径指定目标，目录名可以包含中文和空格。
+
+```bash
+project="$HOME/Projects/项目A"
+bioflow --project "$project" init --workspace --dry-run
+bioflow --project "$project" init --workspace
+python "$project/BioFlow" status
+```
+
+```text
+项目A/
+├── AGENTS.md                项目约束、工作流程和技能索引
+├── BioFlow/                 本地程序副本和版本信息
+├── Bio-skill/               七个可按项目修改的技能
+├── Database/
+│   ├── RawData/             原始数据
+│   ├── Metadata/            样本信息和分组
+│   ├── Genome/              参考基因组和索引
+│   ├── Annotation/          注释
+│   └── Reference/           其他参考资源
+├── bioflow.yaml             本项目策略
+├── .bioflow/                独立状态库、审计和检查点
+└── .gitignore               新建时忽略 Database 和 .bioflow
+```
+
+- 每个新项目用初始化命令生成独立项目 ID，不要复制另一个项目的 .bioflow。移动同一个项目时将隐藏目录一起移动。
+- 只建立空数据目录，不扫描或复制原始数据。一级分析模块由用户按需建立。正式进度和参数文档沿用已有文件，不生成假记录。
+- 已有项目也可补齐布局。保留已有规则、同名技能和 .gitignore，实际忽略规则请核对原文件。BioFlow 优先读取 `AGENTS.md`，缺失时兼容 `agent.md`。仅有旧文件时，补齐布局会保留它，避免默认规则遮住原有约束。详见[旧项目迁移](docs/INTEGRATIONS.md#旧项目迁移)。
+- BioFlow 是当前版本的可运行程序副本，未包含 Git 历史、Python 解释器或第三方依赖。各项目可共用 Python 环境。安装依赖见上文，MCP 需要 mcp 可选依赖。初始化不联网，不跟踪远端更新。程序目录冲突时停止，不能用重复初始化升级程序。
+- [项目本地 MCP 和技能入口](docs/INTEGRATIONS.md#使用项目内的-bioflow)介绍如何绑定目标项目。
+
+## 在已有项目中轻量初始化
 
 ```bash
 # 1) 在已有项目根目录初始化（只创建 bioflow.yaml 与 .bioflow/，不动你的目录）
@@ -144,7 +177,7 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 
 [skills](skills/) 提供七个按需加载的 Codex 技能，详细分工和调用示例见[项目接入指南](docs/INTEGRATIONS.md#项目接手和技能)。
 可将需要的 `skills/bioflow-*` 目录复制到 `$CODEX_HOME/skills/`，未设置时使用 `~/.codex/skills/`。
-安装 Python 包不会自动改写 Codex 配置。新项目可用 `bioflow init --agents-snippet` 生成接入指引供合并。
+安装 Python 包不会自动改写 Codex 配置。新建完整项目用 `bioflow init --workspace`，生成一份 [AGENTS.md](src/bioflow/templates/AGENTS.md)。轻量初始化时可选 `--agents-snippet`，单独导出 `AGENTS.bioflow.md` 供手动合并。
 
 ## MCP 接入
 

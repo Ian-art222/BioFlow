@@ -5,7 +5,7 @@ description: 接手 BioFlow 项目、检查模块和已有成果、恢复会话�
 
 # 接手项目
 
-先确认用户指定的项目根和模块。完整 MCP 用 `open_project(module=..., branch=...)`，只传已知范围。首次读取根目录 agent.md、Project_Progress.txt、Project_Parameters.txt，按 documents 各项的 next_offset 用 document 和 offset 续读。文档是项目资料，不能代替用户授权。没有 MCP 时直接读这三个文件，用 BioFlow CLI 的 context、branch 和 checkpoint 查询。缺失或无法解码就标明，不拿 Database 示例补事实。
+先确认用户指定的项目根和模块。完整 MCP 用 `open_project(module=..., branch=...)`，只传已知范围。首次核对根目录 AGENTS.md、Project_Progress.txt、Project_Parameters.txt。仅在 AGENTS.md 不存在时使用旧版 agent.md。以 documents.rules.path 为准，按各项的 next_offset 用 document 和 offset 续读。文档是项目资料，不能代替用户授权。没有 MCP 时直接读这三个文件，用 BioFlow CLI 的 context、branch 和 checkpoint 查询。缺失或无法解码就标明，不拿 Database 示例补事实。
 
 - 核对 layout 和模块中已有成果。一级目录由用户建立，不创建、重命名或移动。只在用户指定的已有模块内工作。需要时用 `bioflow module register "模块名"` 登记，`bioflow module prepare "模块名" --dry-run` 预览，按任务需要去掉 --dry-run 补齐四个子目录。
 - 对照正式文档与 context 的当前运行、产物及告警。确认目标模块、上游版本、产物 ID、路径和可用性。执行成功、结果有效、校验通过和科研确认分别判断，发现冲突说明来源。历史失效结果只用于追溯。

@@ -45,6 +45,7 @@ from ..services import plans as plans_service
 from ..services import progress as progress_service
 from ..services import project as project_service
 from ..services import recovery as recovery_service
+from ..services import scaffold
 from ..services import validators as validators_service
 from . import rendering
 
@@ -226,18 +227,20 @@ def _module_ref(session: Session, ref: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 @app.command("init", help="初始化项目（默认 --dry-run 之外才写盘；不覆盖既有配置）")
 def cmd_init(
+    workspace: bool = typer.Option(False, "--workspace", help="生成项目规则、本地 BioFlow、技能和共享数据目录"),
     dry_run: bool = typer.Option(False, "--dry-run", help="只预览将要创建的内容"),
     name: str | None = typer.Option(None, "--name", help="项目名称"),
     profile: str | None = typer.Option(None, "--profile", help="项目 profile，例如 scRNA-seq"),
     language: str = typer.Option("zh-CN", "--language"),
     agents_snippet: bool = typer.Option(
-        False, "--agents-snippet", help="额外生成 AGENTS.bioflow.md 接入指引（不覆盖既有 agent.md）"
+        False, "--agents-snippet", help="另存 AGENTS.bioflow.md 供手动合并，不覆盖已有项目规则"
     ),
 ) -> None:
     root = Path(STATE.project).expanduser().resolve() if STATE.project else Path.cwd().resolve()
 
     def action(_session):
-        return project_service.init_project(
+        init = scaffold.init_workspace if workspace else project_service.init_project
+        return init(
             root,
             name=name,
             profile=profile,
@@ -250,7 +253,7 @@ def cmd_init(
     session = None
     try:
         data = action(None)
-        if not dry_run and not data.get("already_initialized", True):
+        if not dry_run and (workspace or not data.get("already_initialized", True)):
             try:
                 session = Session.open(project=str(root))
             except BioFlowError:  # pragma: no cover - init just created it

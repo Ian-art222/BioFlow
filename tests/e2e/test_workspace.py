@@ -54,3 +54,29 @@ def test_resume_same_key_with_branch_scope(project_root, session, qc_chain):
     other = session.repo.module_by_name("1.数据质控")["id"]
     assert not tools.resume_session(project_root, "shared", module_id=other, branch_id=first)["ok"]
     assert qc_chain["harmony"] in tools.compare_branches(project_root, ["harmony", "cluster"])["data"]["shared_run_ids"]
+
+
+def test_rule_selection_and_pagination(project_root, session):
+    def read(**kwargs):
+        return tools.open_project(project_root, **kwargs)["data"]["documents"]["rules"]
+
+    assert read() == {"path": "AGENTS.md", "status": "missing"}
+    legacy = write_file(project_root, "agent.md", "历史" * 900)
+    old = read()
+    assert old["path"] == "agent.md"
+    assert old["text"] + read(document="rules", offset=old["next_offset"])["text"] == legacy.read_text()
+    primary = write_file(project_root, "AGENTS.md", "通用" * 900)
+    first = read()
+    assert first["path"] == "AGENTS.md"
+    last = read(document="rules", offset=first["next_offset"])
+    assert last["path"] == first["path"] and last["next_offset"] is None
+    assert first["text"] + last["text"] == primary.read_text()
+    primary.write_bytes(b"\xff")
+    assert read()["status"] == "invalid_encoding"
+    assert read()["path"] == "AGENTS.md"
+
+
+def test_unsafe_primary_rules_do_not_fall_back(project_root, session):
+    write_file(project_root, "agent.md", "legacy")
+    (project_root / "AGENTS.md").symlink_to(project_root.parent / "outside")
+    assert tools.open_project(project_root)["error"]["code"] == "safety_refused"

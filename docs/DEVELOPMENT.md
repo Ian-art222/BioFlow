@@ -326,3 +326,24 @@ $ python synthetic_scRNAseq/build_demo.py --bioflow /tmp/bioflow_install_venv2/b
 - 进度与参数回归覆盖表格列序、精确模块定位、速览单独更新、原文和模板漂移、摘要不符及按计划应用。
   图件回归覆盖同名独立 R 脚本和配套文件缺失。
 - 最终全量 pytest 通过 283 项，Ruff 全仓检查通过。合成项目和测试日志保存在本机 `~/tmp/bioflow-workspace-check/`。
+
+## 8. 通用项目初始化
+
+- 新增 `init --workspace`。使用临时合成项目验证预览无写入、项目改名、跨目录启动 CLI 与 stdio MCP、
+  两个项目的 ID 和分析分支隔离、已有数据与规则保留、重复运行、路径冲突及符号链接拒绝。
+- 使用本地缓存的 Hatchling 构建 wheel，解包后以包内资源创建新项目并启动本地 CLI。
+  检查源码和 wheel 生成的 agent.md 均包含七个可解析的技能路径，逐一比对内容。
+- 在临时项目中自定义一个技能并移走另一个技能，调用项目内入口重新初始化，确认只补回缺失项。
+  空白示例和打包验证未安装全局依赖，未读取实际科研数据。
+- 全量 pytest 通过 290 项，Ruff 全仓检查通过。测试记录位于本机 ~/tmp/bioflow-layout-check/tests.log。
+
+## 9. 项目规则统一为 AGENTS.md
+
+- 工作区和合成示例都生成一份 AGENTS.md。规则入口包含项目接手、七个技能链接、运行登记与审批边界。
+  保留旧版单文件项目，补齐工作区不会创建优先级更高的空白模板。同步项目技能说明和文档。
+- 覆盖新旧文件共存、仅旧文件、缺失、分页、编码错误、符号链接拒绝、预览和重复初始化。
+  合并前比对本机 BioFlow-Example 所有模板资产，确认无自定义变更后再备份和迁移，保留项目 ID。
+- 离线构建 wheel 并解包验证，旧模板已移出。分别从项目外启动新项目和已迁移示例的 stdio MCP，
+  open_project 首读及指定 rules 读取均返回 AGENTS.md，默认 1,169 字符一页读完，七个技能路径全部有效。
+- 运行 examples/synthetic_scRNAseq/build_demo.py 通过所有场景，合成原始数据哈希未变。
+- 全量 pytest 通过 293 项，Ruff 全仓检查通过。项目管理技能的仓库及本机安装副本通过 quick_validate 校验。

@@ -27,6 +27,31 @@ BioFlow 不绑定任何 AI 客户端，也不假设宿主支持 Hooks。CLI 与 
   `bioflow plan approve <plan-id>` 签发的一次性令牌。
 - 没有归档、永久回收、正式进度写入、任意命令执行入口。
 
+### 使用项目内的 BioFlow
+
+`bioflow --project /data/项目A init --workspace` 创建本地运行副本。项目内的启动入口根据自身位置固定项目根，
+可在任意目录运行 `python /data/项目A/BioFlow status`。在 Codex 中使用完整 MCP 时，配置示例如下。
+
+```toml
+[mcp_servers.bioflow]
+command = "/path/to/.venv/bin/python"
+args = ["/data/项目A/BioFlow", "mcp"]
+```
+
+使用已装好 BioFlow 依赖和 MCP 的解释器。切换项目时更换 args 的项目路径并重新连接，避免同时操作错项目。
+使用 open_project 确认项目 ID 和当前模块。单独的外部作业交接模式可在 mcp 后添加 --agent。
+
+项目根目录的 [AGENTS.md](../src/bioflow/templates/AGENTS.md) 统一记录项目约束、工作流程和七个技能的相对路径。按任务打开 Bio-skill 中对应的 SKILL.md。
+这是项目内文件路由，不依赖客户端是否全局安装了同名技能。项目副本可定制，修改不会同步到其他项目或全局技能目录。
+
+### 旧项目迁移
+
+- 只有 `agent.md` 时，BioFlow 继续读取它，补齐工作区也不会创建遮住原规则的新模板。需要统一入口时，可在确认没有同名目标后将它改名为 `AGENTS.md`，并按模板补充技能索引。
+- 两个文件都在时，仅使用 `AGENTS.md`。如果它是旧版的跳转指引，请先备份，合并 `agent.md` 中的项目规则、保留已有自定义内容，去掉跳转语句。核对 `open_project` 后再移出旧文件。
+- `documents.rules.path` 标明实际来源。两者都缺失时报告 `AGENTS.md` 缺失。主文件存在但编码错误、路径不安全时会报告问题，不会自动切换到旧规则。
+- `init --agents-snippet` 显式导出的 `AGENTS.bioflow.md` 仅用于手动合并，不参与读取。使用旧项目内的程序副本时，应先确认该版本支持新版读取顺序。
+
+
 ### 项目接手和技能
 
 日常管理使用默认完整 MCP。用户明确指定项目、模块和工作范围后，按任务加载对应技能。
@@ -46,7 +71,7 @@ BioFlow 不绑定任何 AI 客户端，也不假设宿主支持 Hooks。CLI 与 
 branch_offset。指定 branch 时可用名称或 ID，context 限于该分支的依赖闭包和指定模块的交集。
 布局中 create 仅表示缺少子目录，读取不创建目录。用 compare_branches 比较多个候选。
 
-documents 的 rules、progress、parameters 分别对应 agent.md、正式进度和正式参数。
+documents 的 rules、progress、parameters 分别对应项目规则、正式进度和正式参数。
 每份按 1,200 字符分页，续读示例为 `open_project(document="rules", offset=1200)`，
 以实际 next_offset 为准。保留相同 module 以匹配配置。缺失或编码错误会单独报告。
 只读根目录文件，禁止符号链接。内容是供客户端核对的资料，不能作为操作授权。
@@ -83,7 +108,7 @@ bioflow plan apply "$plan_id" --digest "$digest"
 ```
 
 应用前核对项目修订号、文档和模板指纹。仅替换指定区段。服务不自动推断模板列含义或参数真实性。
-MCP 不写正式文档。项目级特定科学约束保留在原项目 agent.md 内。
+MCP 不写正式文档。项目特定的科学约束保留在项目根目录的 AGENTS.md 内。
 
 ### 外部作业交接模式
 

@@ -8,11 +8,25 @@ from typing import Any
 from .. import SCHEMA_VERSION, __version__
 from ..core.errors import ConflictError, NotFoundError, SafetyError
 from ..core.ids import new_id, now_iso
+from ..core.paths import resolve_project_path
 from ..core.policy import template_config_text
 from ..runtime import CONFIG_FILE, STATE_DB, STATE_DIR, Session, find_project_root
 from ..storage.database import Database
 
 SUB_DIRS = ("plans", "checkpoints", "trash")
+RULES_FILE = "AGENTS.md"
+LEGACY_RULES_FILE = "agent.md"
+
+
+def rules_filename(root: Path) -> str:
+    """Only fall back when the preferred path is absent, never on an unsafe path."""
+    for name in (RULES_FILE, LEGACY_RULES_FILE):
+        path = resolve_project_path(root, name)
+        if path.exists():
+            if not path.is_file():
+                raise SafetyError("项目规则必须是普通文件", details={"path": name})
+            return name
+    return RULES_FILE
 
 
 def _check_writable_root(root: Path) -> None:
@@ -131,7 +145,7 @@ def init_project(
             from ..core.policy import read_package_template
 
             snippet.write_text(
-                read_package_template("AGENTS.md").format(root=root), encoding="utf-8"
+                read_package_template(RULES_FILE), encoding="utf-8"
             )
 
     return {
@@ -140,7 +154,7 @@ def init_project(
         "project_id": project_id,
         "name": project_name,
         "created_paths": created_paths,
-        "preserved": [p for p in ("agent.md", "AGENTS.md") if (root / p).exists()],
+        "preserved": [p for p in (RULES_FILE, LEGACY_RULES_FILE) if (root / p).exists()],
         "note": "未创建任何一级分析模块；请用 bioflow module register 登记已有目录",
     }
 

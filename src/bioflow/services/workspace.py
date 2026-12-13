@@ -10,13 +10,16 @@ from ..core.paths import resolve_project_path
 from ..runtime import Session
 from .context import get_context
 from .modules import prepare_module, resolve_module
+from .project import LEGACY_RULES_FILE, RULES_FILE, rules_filename
 
 PAGE = 1200
 BRANCH_PAGE = 20
 
 
 def _page(root: Path, name: str, offset: int) -> dict[str, Any]:
-    if name != "agent.md" and (Path(name).name != name or not name.lower().endswith(".txt") or "\\" in name):
+    if name not in (RULES_FILE, LEGACY_RULES_FILE) and (
+        Path(name).name != name or not name.lower().endswith(".txt") or "\\" in name
+    ):
         raise SafetyError("仅允许读取项目根目录中的正式 TXT 文档")
     path = resolve_project_path(root, name)
     if not path.is_file():
@@ -45,7 +48,9 @@ def open_project(
     repo = session.repo
     selected = resolve_module(session, module) if module else None
     policy = session.bundle.applicable_to(selected)
-    names = {"rules": "agent.md", "progress": policy.documents.progress, "parameters": policy.documents.parameters}
+    names = {"progress": policy.documents.progress, "parameters": policy.documents.parameters}
+    if document is None or document == "rules":
+        names["rules"] = rules_filename(session.root)
     if document is not None:
         if document not in names:
             raise UsageError("未知项目文档")

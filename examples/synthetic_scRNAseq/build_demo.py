@@ -137,12 +137,14 @@ def main() -> int:
         return cli.run("plan", "apply", plan["id"], "--digest", plan["digest"], *extra)["data"]
 
     # -- 1. initialise --------------------------------------------------- #
-    print("1. 初始化项目（只创建 bioflow.yaml 与 .bioflow/）")
+    print("1. 初始化项目（AGENTS.md、BioFlow、Bio-skill 和 Database）")
     raw = write("Database/RawData/counts.mtx", "%%MatrixMarket matrix coordinate integer general\n")
     write("1.数据质控/1.Script/01.Script-QC.R", "# 1. 读取数据\n# 2. 细胞过滤\n")
     (out / "2.细胞聚类").mkdir()
     raw_hash = sha256(raw)
-    cli.run("init", "--name", "synthetic_scRNAseq", "--profile", "scRNA-seq")
+    cli.run("init", "--workspace", "--name", "synthetic_scRNAseq", "--profile", "scRNA-seq")
+    assert (out / "AGENTS.md").is_file() and not (out / "agent.md").exists()
+    assert (out / "Bio-skill/bioflow-project/SKILL.md").is_file()
     assert sha256(raw) == raw_hash, "原始数据被改动"
     cli.run("module", "register", "1.数据质控")
     cli.run("module", "register", "2.细胞聚类")

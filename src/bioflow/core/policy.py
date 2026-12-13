@@ -229,6 +229,7 @@ class PolicyBundle:
     def protected_paths(self, module: dict | None = None) -> list[str]:
         policy = self.applicable_to(module)
         paths = set(policy.directories.protected)
+        paths.update({"BioFlow", "Bio-skill", "Database"})
         paths.update(self.base.directories.protected)  # never un-protect
         return sorted(paths)
 

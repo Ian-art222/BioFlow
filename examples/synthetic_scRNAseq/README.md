@@ -22,7 +22,7 @@ python build_demo.py --out /tmp/bioflow_demo_project
 
 | 步骤 | 对应需求 | 断言 |
 |---|---|---|
-| 1. 初始化 | FR-01 | 初始化前后原始数据哈希一致 |
+| 1. 初始化 | FR-01 | 用 `init --workspace` 生成统一入口 `AGENTS.md` 和项目技能，原始数据哈希保持不变 |
 | 2. 登记运行 | FR-04/05/06/07 | 7 个运行形成 QC → Harmony/CCA/RPCA → Cluster → Annotation/DEG 的依赖图，全部 `valid` |
 | 3. 接受与剪枝 | FR-09/10 | 接受 harmony 后 CCA/RPCA 仍是探索状态；剪枝后共享的 QC 保留、文件未被删除 |
 | 4. 归档与恢复 | FR-17 | 共享的 QC 成果被列为 `blocked`；独占成果归档后可恢复 |
