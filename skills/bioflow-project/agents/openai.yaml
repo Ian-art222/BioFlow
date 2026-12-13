@@ -1,0 +1,4 @@
+interface:
+  display_name: "BioFlow 项目上下文与分支"
+  short_description: "接手 BioFlow 项目、检查模块和已有成果、恢复会话、建立或对比分析分支时使用。"
+  default_prompt: "使用 $bioflow-project 接手当前 BioFlow 项目，汇报指定模块的可用结果、分支与限制。"

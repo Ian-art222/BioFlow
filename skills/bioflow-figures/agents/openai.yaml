@@ -1,0 +1,4 @@
+interface:
+  display_name: "BioFlow 科研绘图与图注"
+  short_description: "在 BioFlow 模块绘图、导出论文 PDF 和 TIFF、编写双语图注或复核图件交付时使用。"
+  default_prompt: "使用 $bioflow-figures 核对图件目录、独立脚本、双语图注和导出规格，列出缺项。"

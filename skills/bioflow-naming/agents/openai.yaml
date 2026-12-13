@@ -1,0 +1,4 @@
+interface:
+  display_name: "BioFlow 文件与目录命名"
+  short_description: "规划或检查 BioFlow 项目目录、脚本和成果命名、图件配套路径、分支版本与重名冲突时使用。"
+  default_prompt: "使用 $bioflow-naming 检查指定模块的文件命名，给出不覆盖已有结果的路径清单。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "BioFlow 分析设计与登记"
+  short_description: "在 BioFlow 项目设计分析、复用结果、选择工具、核对样本分组、登记运行和参数时使用。"
+  default_prompt: "使用 $bioflow-analysis 核对分析输入、样本设计、方法和资源预算，说明怎样复用已有成果。"

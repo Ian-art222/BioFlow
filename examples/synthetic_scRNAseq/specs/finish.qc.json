@@ -1,0 +1,11 @@
+{
+  "execution_status": "succeeded",
+  "exit_code": 0,
+  "outputs": [
+    {"relpath": "1.数据质控/4.Result/qc_v1.rds", "kind": "output"}
+  ],
+  "evidence": {
+    "metrics": {"cells_after_filter": 8123},
+    "log": "1.数据质控/4.Result/qc_v1.log"
+  }
+}

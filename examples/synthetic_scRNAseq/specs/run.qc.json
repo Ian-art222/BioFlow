@@ -1,0 +1,11 @@
+{
+  "method": "Seurat",
+  "inputs": [
+    {"relpath": "Database/RawData/counts.mtx", "role": "count_matrix"}
+  ],
+  "script": {"path": "1.数据质控/1.Script/01.Script-QC.R"},
+  "parameters": {"min_cells": 3, "min_features": 200},
+  "environment": {"R": "4.4.1", "Seurat": "5.1.0"},
+  "command": ["Rscript", "1.数据质控/1.Script/01.Script-QC.R"],
+  "input_complete": true
+}

@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bioflow"
+version = "0.2.0"
+description = "Local-first bioinformatics project management, dependency-aware analysis tracking and MCP integration"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "BioFlow contributors" }]
+keywords = ["bioinformatics", "provenance", "reproducibility", "mcp", "cli"]
+classifiers = [
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Operating System :: POSIX :: Linux",
+  "Environment :: Console",
+]
+dependencies = [
+  "pydantic>=2.6",
+  "PyYAML>=6.0",
+  "networkx>=3.1",
+  "typer>=0.12",
+  "rich>=13.0",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.0"]
+validation = ["Pillow>=10.0", "openpyxl>=3.1", "PyMuPDF>=1.24"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.5", "Pillow>=10.0", "openpyxl>=3.1", "PyMuPDF>=1.24"]
+
+[project.scripts]
+bioflow = "bioflow.cli.main:main"
+
+[project.urls]
+Documentation = "https://example.invalid/bioflow"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bioflow"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error::DeprecationWarning:bioflow.*"]
+markers = ["perf: timing-sensitive scale tests (deselect with -m 'not perf')"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+# B008: typer.Option/Argument in defaults is the documented Typer idiom.
+# UP042: `str, Enum` keeps the models readable on every supported interpreter.
+# SIM105/108/110/117: kept explicit for readability of safety-relevant branches.
+ignore = ["E501", "B008", "UP042", "SIM105", "SIM108", "SIM110", "SIM117"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B017", "B018"]
+
+[tool.coverage.run]
+source = ["src/bioflow"]
+branch = true

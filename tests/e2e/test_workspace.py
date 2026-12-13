@@ -1,0 +1,56 @@
+from bioflow.mcp import tools
+from tests.conftest import write_file
+
+
+def test_workspace_branch_context_and_documents(project_root, session, qc_chain, monkeypatch):
+    write_file(project_root, "agent.md", "本项目规则")
+    write_file(project_root, "Project_Progress.txt", "进度" * 800)
+    write_file(project_root, "Database/Project_Parameters_example.txt", "example only")
+    first = tools.create_branch(project_root, "candidate", [qc_chain["cluster"]])
+    assert first["ok"], first
+    bid = first["data"]["branch"]["id"]
+    assert not tools.create_branch(project_root, "candidate", [qc_chain["cluster"]])["ok"]
+    monkeypatch.setattr(tools, "WRITES_ENABLED", False)
+    assert tools.create_branch(project_root, "denied", [qc_chain["cluster"]])["error"]["code"] == "writes_disabled"
+    revision = session.revision
+    result = tools.open_project(project_root, module="2.细胞聚类", branch="candidate")
+    assert result["ok"], result
+    data = result["data"]
+    assert data["documents"]["rules"]["text"] == "本项目规则"
+    assert data["documents"]["parameters"]["status"] == "missing"
+    assert "example only" not in str(data)
+    cursor = data["documents"]["progress"]["next_offset"]
+    page = tools.open_project(project_root, document="progress", offset=cursor)["data"]
+    assert data["documents"]["progress"]["text"] + page["documents"]["progress"]["text"] == "进度" * 800
+    assert data["branches"][0]["tips"] == [qc_chain["cluster"]]
+    assert data["context"]["project_summary"]["branch"]["id"] == bid
+    assert {r["run_id"] for r in data["context"]["current_runs"]} == {qc_chain["cluster"], qc_chain["harmony"]}
+    assert data["resources"]["max_threads"] == 64
+    assert len(data["layout"]) == 4
+    assert session.revision == revision
+    assert not (project_root / "Project_Parameters.txt").exists()
+
+
+def test_workspace_rejects_unsafe_documents(project_root, session):
+    (project_root / "agent.md").symlink_to(project_root.parent / "other")
+    assert not tools.open_project(project_root)["ok"]
+    assert not tools.open_project(project_root, document="../other")["ok"]
+
+
+def test_resume_same_key_with_branch_scope(project_root, session, qc_chain):
+    mid = session.repo.module_by_name("2.细胞聚类")["id"]
+    for name in ("harmony", "cluster"):
+        bid = tools.create_branch(project_root, name, [qc_chain[name]])["data"]["branch"]["id"]
+        assert tools.save_checkpoint(project_root, {
+            "session_key": "shared", "module_id": mid, "branch_id": bid, "task": name,
+            "run_ids": [qc_chain[name]],
+        })["ok"]
+    assert tools.resume_session(project_root, "shared")["data"]["task"] == "cluster"
+    first = session.repo.branch_by_name("harmony")["id"]
+    saved = tools.resume_session(project_root, "shared", module_id=mid, branch_id=first)["data"]
+    assert saved["task"] == "harmony" and saved["branch"]["id"] == first
+    assert saved["module_id"] == mid
+    assert saved["runs"][0]["run_id"] == qc_chain["harmony"]
+    other = session.repo.module_by_name("1.数据质控")["id"]
+    assert not tools.resume_session(project_root, "shared", module_id=other, branch_id=first)["ok"]
+    assert qc_chain["harmony"] in tools.compare_branches(project_root, ["harmony", "cluster"])["data"]["shared_run_ids"]

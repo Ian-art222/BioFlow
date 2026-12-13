@@ -1,0 +1,4 @@
+interface:
+  display_name: "BioFlow 分析脚本规范"
+  short_description: "为 BioFlow 模块编写、整理、替换或检查 R、Python、Shell 分析脚本，尤其是只整理不运行的任务。"
+  default_prompt: "使用 $bioflow-scripts 按项目规范整理现有 R 脚本，只做语法检查，保留原分析逻辑。"

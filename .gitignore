@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.venv/
+
+# test / tooling caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# build output (rebuild with: python -m pip wheel . --no-deps -w dist)
+dist/
+
+# demo output
+demo_project/

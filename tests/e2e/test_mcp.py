@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+from bioflow.mcp import tools as mcp_tools
+from bioflow.services import branches as branches_service
+from bioflow.services import nodes as nodes_service
+from bioflow.services import plans as plans_service
+
+
+def test_status_tool_matches_cli_semantics(project_root: Path, session, qc_chain) -> None:
+    result = mcp_tools.get_project_status(project_root)
+    assert result["ok"] is True
+    assert result["data"]["counts"]["runs"] == 5
+
+
+def test_context_tool_hides_invalidated(project_root: Path, session, qc_chain) -> None:
+    preview = nodes_service.preview_invalidation(session, qc_chain["qc"], "错误")
+    plan = plans_service.prepare_plan(
+        session, kind="invalidate", request={"run_id": qc_chain["qc"]}, plan=preview
+    )
+    plans_service.apply_plan(session, plan["id"], digest=plan["digest"])
+    result = mcp_tools.get_context(project_root, query="QC")
+    assert result["ok"] is True
+    assert all(r["validity"] == "valid" for r in result["data"]["current_runs"])
+
+
+def test_forged_token_rejected(project_root: Path, session, qc_chain) -> None:
+    result = mcp_tools.invalidate_node(project_root, "forged-token")
+    assert result["ok"] is False
+    assert result["error"]["code"] == "safety_refused"
+
+
+def test_boolean_confirmation_is_not_authorisation(project_root: Path, session, qc_chain) -> None:
+    """The invalidate tool takes a token only; passing confirmed=true is meaningless."""
+    import inspect
+
+    params = inspect.signature(mcp_tools.invalidate_node).parameters
+    assert "confirmed" not in params
+    assert "approved_plan_token" in params
+
+
+def test_token_scoped_to_kind(project_root: Path, session, qc_chain) -> None:
+    preview = nodes_service.preview_invalidation(session, qc_chain["deg"], "错误")
+    plan = plans_service.prepare_plan(
+        session, kind="invalidate", request={"run_id": qc_chain["deg"]}, plan=preview
+    )
+    token = plans_service.approve_plan(session, plan["id"])
+    # a prune tool must reject an invalidate token
+    result = mcp_tools.prune_branch(project_root, token["token"])
+    assert result["ok"] is False
+    assert result["error"]["code"] in {"scope_mismatch", "state_conflict"}
+
+
+def test_token_applies_change(project_root: Path, session, qc_chain) -> None:
+    preview = nodes_service.preview_invalidation(session, qc_chain["annotation"], "注释错误")
+    plan = plans_service.prepare_plan(
+        session, kind="invalidate", request={"run_id": qc_chain["annotation"]}, plan=preview
+    )
+    token = plans_service.approve_plan(session, plan["id"])
+    result = mcp_tools.invalidate_node(project_root, token["token"])
+    assert result["ok"] is True
+    assert session.repo.run(qc_chain["annotation"])["validity"] == "invalidated"
+    # token cannot be reused
+    again = mcp_tools.invalidate_node(project_root, token["token"])
+    assert again["ok"] is False
+
+
+def test_accept_and_prune_tokens(project_root: Path, session, qc_chain) -> None:
+    branches_service.create_branch(session, name="cluster", tips=[qc_chain["cluster"]])
+    branches_service.create_branch(session, name="deg", tips=[qc_chain["deg"]])
+    prepared = branches_service.prepare_accept(session, "cluster")
+    token = plans_service.approve_plan(session, prepared["plan"]["id"])
+    accepted = mcp_tools.accept_branch(project_root, token["token"])
+    assert accepted["ok"] is True
+
+    preview = branches_service.preview_prune(session, ["deg"])
+    assert preview["executable"] is True
+    prune = plans_service.prepare_plan(
+        session, kind="prune", request={"branches": ["deg"]}, plan=preview
+    )
+    token2 = plans_service.approve_plan(session, prune["id"])
+    pruned = mcp_tools.prune_branch(project_root, token2["token"])
+    assert pruned["ok"] is True
+    assert session.repo.branch_by_name("deg")["status"] == "rejected"
+
+
+def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> None:
+    """Real stdio transport: registration retry, scoped handoff and resumption."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    env["PYTHONIOENCODING"] = "utf-8"
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "bioflow.cli.main", "--project", str(project_root), "mcp"],
+        env=env,
+    )
+    module_qc = session.repo.module_by_relpath("1.数据质控")["id"]
+    module_cluster = session.repo.module_by_relpath("2.细胞聚类")["id"]
+    register = {
+        "node_id": qc_chain["node_qc"],
+        "run_spec": {"method": "QC retry", "idempotency_key": "qc-retry-e2e"},
+    }
+
+    async def scenario() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                tools = await client.list_tools()
+                names = {tool.name for tool in tools.tools}
+                assert {
+                    "get_project_status",
+                    "get_context",
+                    "get_checkpoint",
+                    "preview_invalidation",
+                    "invalidate_node",
+                } <= names
+                assert not any("purge" in name or "delete" in name for name in names)
+
+                assert {"open_project", "create_branch"} <= names
+                branch = _decode(await client.call_tool("create_branch", {
+                    "name": "trial", "tips": [qc_chain["cluster"]],
+                }))
+                assert branch["ok"], branch
+                workspace = _decode(await client.call_tool("open_project", {"branch": "trial"}))
+                assert workspace["data"]["context"]["project_summary"]["branch"]["name"] == "trial"
+
+                result = await client.call_tool("get_project_status", {})
+                payload = _decode(result)
+                assert payload["ok"] is True
+
+                compact_result = await client.call_tool("get_context", {"query": "QC"})
+                compact_context = _decode(compact_result)["data"]
+                full_context = _decode(await client.call_tool(
+                    "get_context", {"query": "QC", "detail": "full"}
+                ))["data"]
+                assert "applicable_policy" not in compact_context
+                assert "applicable_policy" in full_context
+                assert [run["run_id"] for run in compact_context["current_runs"]] == [
+                    run["run_id"] for run in full_context["current_runs"]
+                ]
+                assert [a["artifact_id"] for a in compact_context["current_artifacts"]] == [
+                    a["artifact_id"] for a in full_context["current_artifacts"]
+                ]
+                assert "\n" not in compact_result.content[0].text
+
+                forged = await client.call_tool(
+                    "invalidate_node", {"approved_plan_token": "nope"}
+                )
+                assert _decode(forged)["ok"] is False
+
+                registered = _decode(await client.call_tool("register_analysis", register))
+                assert registered["ok"]
+                run_id = registered["data"]["run"]["id"]
+                invalid_finish = _decode(await client.call_tool(
+                    "finish_analysis", {"run_id": run_id, "finish_spec": {"exit_code": 1}}
+                ))
+                assert invalid_finish["error"]["code"] == "validation_failed"
+                saved = _decode(await client.call_tool("save_checkpoint", {"checkpoint_spec": {
+                    "task": "QC handoff", "session_key": "qc", "module_id": module_qc,
+                    "run_ids": [run_id], "next_steps": ["Finish QC"],
+                }}))
+                assert saved["ok"]
+                assert saved["data"]["task"]["run_ids"] == [run_id]
+                assert "evidence" not in saved["data"]["task"]
+                other = _decode(await client.call_tool("save_checkpoint", {"checkpoint_spec": {
+                    "task": "Clustering handoff", "session_key": "cluster", "module_id": module_cluster,
+                }}))
+                assert other["ok"]
+
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                replay = _decode(await client.call_tool("register_analysis", register))
+                assert replay["data"]["replayed"]
+                assert replay["data"]["run"]["id"] == run_id
+                restored = _decode(await client.call_tool(
+                    "get_checkpoint", {"session_key": "qc", "module_id": module_qc}
+                ))
+                assert restored["data"]["checkpoint"]["id"] == saved["data"]["id"]
+                assert restored["data"]["task"]["next_steps"] == ["Finish QC"]
+                assert restored["data"]["runs"][0]["usable"] is False
+                wrong_scope = _decode(await client.call_tool(
+                    "get_checkpoint", {"session_key": "cluster", "module_id": module_qc}
+                ))
+                assert wrong_scope["error"]["code"] == "not_found"
+                finish = {
+                    "run_id": run_id,
+                    "finish_spec": {"exit_code": 0, "idempotency_key": "qc-finish-e2e"},
+                }
+                finished = _decode(await client.call_tool("finish_analysis", finish))["data"]
+                assert finished["run"]["execution_status"] == "succeeded"
+                assert finished["run"]["exit_code"] == 0
+                assert "env" not in finished["run"]
+                full = _decode(await client.call_tool("finish_analysis", {**finish, "detail": "full"}))["data"]
+                assert full["replayed"]
+                assert full["run"]["evidence"]["exit_code"] == 0
+                result = _decode(await client.call_tool(
+                    "get_context",
+                    {"query": "QC retry", "module_id": module_qc, "review_status": "exploratory"},
+                ))
+                assert [run["run_id"] for run in result["data"]["current_runs"]] == [run_id]
+                assert result["data"]["checkpoint"]["id"] == saved["data"]["id"]
+                unmatched = _decode(await client.call_tool("get_context", {"query": "absent-e2e"}))
+                assert unmatched["data"]["current_runs"] == []
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=120))
+
+
+def _decode(result) -> dict:
+    structured = getattr(result, "structuredContent", None)
+    if structured and isinstance(structured, dict):
+        if set(structured) == {"result"}:
+            return structured["result"]
+        return structured
+    for block in getattr(result, "content", []):
+        text = getattr(block, "text", None)
+        if text:
+            return json.loads(text)
+    raise AssertionError("no decodable MCP payload")

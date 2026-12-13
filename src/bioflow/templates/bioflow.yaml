@@ -1,0 +1,64 @@
+# BioFlow 项目规范示例（bioflow init 会按此结构生成项目内 bioflow.yaml）
+# 未知配置段会被拒绝，避免拼写错误被静默忽略。
+
+schema_version: 1
+project:
+  name: example-project
+  language: zh-CN
+  profile: scRNA-seq
+directories:
+  database: Database
+  script: 1.Script
+  figure: 2.Figure
+  table: 3.Table
+  result: 4.Result
+  protected:
+    - Database
+  auto_create_top_level_modules: false
+documents:
+  progress: Project_Progress.txt
+  parameters: Project_Parameters.txt
+  progress_template: Database/Project_Progress_example.txt
+  parameters_template: Database/Project_Parameters_example.txt
+  # 真实模板若使用不同的一级章节标题，在这里配置关键字；程序不会自动猜格式。
+  progress_summary_heading: 进度模块速览
+  progress_records_heading: 模块分析记录
+  auto_update_progress: false
+  auto_record_confirmed_parameter_events: true
+script:
+  comment_language: zh-CN
+  numbered_sections: true
+  prefer_existing_tools: true
+  refactoring_syntax_check_only: true
+figure:
+  formats: [pdf, tif]
+  dpi: 300
+  font: Arial
+  min_font_pt: 6
+  title: false
+  bilingual_legend: true
+table:
+  format: xlsx
+  font: Times New Roman
+  font_pt: 12
+  first_row_english_title: true
+  freeze_panes: false
+  auto_filter: false
+resources:
+  max_threads: 64
+  max_memory_gb: 500
+context:
+  max_chars: 10000
+  top_k: 5
+  include_history_by_default: false
+cleanup:
+  archive_enabled: true
+  # 永久回收默认关闭；开启后仍只能由 CLI `gc --purge` + `plan apply` 确认。
+  # MCP 永远不提供永久删除入口。
+  permanent_delete_enabled: false
+  allow_external_paths: false
+  protect_unknown_references: true
+validators:
+  strict_naming: true
+  # 为 true 时 `bioflow validate` 默认执行深度检查（等同 --deep）。
+  check_tiff_dpi: false

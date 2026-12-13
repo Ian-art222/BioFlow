@@ -1,0 +1,27 @@
+# 参考：项目 profile 示例（不会被自动加载）
+#
+# BioFlow 在项目 bioflow.yaml 的 `profiles:` 段中定义 profile，并通过
+# `project.profile` 或模块的 profile 名称应用。合并顺序：
+#   内置默认 -> profile -> 项目配置；受保护路径只能增加，不能被 profile 解除。
+#
+# 用法：把下面的内容并入 bioflow.yaml，并按项目实际情况修改数值。
+# 这里列出的规则只有在对应功能启用时才会被检查；未启用的规则不会被强制执行。
+
+profiles:
+  scRNA-seq:
+    figure:
+      formats: [pdf, tif]
+      dpi: 300
+      font: Arial
+      min_font_pt: 6
+    table:
+      format: xlsx
+      font: Times New Roman
+      font_pt: 12
+    script:
+      comment_language: zh-CN
+      numbered_sections: true
+      prefer_existing_tools: true
+    context:
+      max_chars: 10000
+      top_k: 5

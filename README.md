@@ -1,0 +1,234 @@
+# BioFlow
+
+面向 Codex 等 AI Agent 的本地生信项目管理工具。Agent 通过 MCP（stdio）查询上下文、登记分析、比较分支和交接任务。
+运行版本、依赖和成果溯源保存在项目内，本地 CLI 提供初始化、维护和用户授权入口。
+
+> 权威需求与技术设计：`docs/PRD.md`、`docs/TDD.md`。本 README 只描述如何安装和使用。
+
+## 它解决什么问题
+
+长周期组学项目跨越多个会话和 AI 客户端，聊天记录会被压缩、丢失或混入已被否定的结论。
+BioFlow 把"科研状态"从聊天记录里拿出来，落到项目内的 SQLite：
+
+| 事情 | 做法 |
+|---|---|
+| 一个 QC 对象产生 Harmony / CCA / RPCA 多条探索路径 | 命名分支（branch），各自保留闭包 |
+| 上游方法被证伪 | 级联失效：只标记该运行及其传递性后代，独立分支不受影响 |
+| 想放弃某条分支、又不误删共享数据 | 逻辑剪枝（不删文件）+ 冲突检测；归档需单独预览与确认 |
+| 新会话不知道当前进展 | `context` 只返回 `valid` 且未被拒绝的结论，并给出来源与告警 |
+| AI 想"记得"某事就改结论 | 状态变更必须走 `preview → plan → apply`；正式文档只能由用户显式更新 |
+
+不做的事：不实现 Seurat/DESeq2/WGBS 等算法，不跑分析、不替你选方法，不联网、不上传数据，
+也不替代 Snakemake/Nextflow/Slurm。
+
+## 安装
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install .
+# 需要 MCP 适配层时：
+pip install '.[mcp]'
+# 需要深度图表/表格校验时（Pillow、openpyxl、PyMuPDF）：
+pip install '.[validation]'
+```
+
+要求 Python 3.11+（在 Linux 上为目标环境，Windows 仅用于开发验证）。无任何 API Key。
+
+## 60 秒上手
+
+```bash
+# 1) 在已有项目根目录初始化（只创建 bioflow.yaml 与 .bioflow/，不动你的目录）
+bioflow init --dry-run          # 先看将要创建什么
+bioflow init --name Safflower-scRNAseq --profile scRNA-seq
+
+# 2) 登记已有一级模块（BioFlow 不会替你新建一级目录）
+bioflow module register "1.数据质控"
+bioflow module prepare "1.数据质控"        # 只创建 1.Script/2.Figure/3.Table/4.Result
+
+# 3) 建逻辑节点并登记一次运行
+bioflow node create --module "1.数据质控" --name QC --method-type Seurat
+bioflow run register --node <node-id> --spec run.json
+bioflow run finish <run-id> --spec finish.json
+
+# 4) 看状态 / 依赖图 / 有效上下文
+bioflow status
+bioflow graph --format tree
+bioflow context --module "1.数据质控" --query "细胞数"
+```
+
+`run.json`：
+
+```json
+{
+  "idempotency_key": "harmony-v1-register",
+  "method": "Harmony",
+  "inputs": [{"run_id": "<upstream-run-id>", "role": "count_object"}],
+  "script": {"path": "2.细胞聚类/1.Script/01.Script-Harmony.R"},
+  "parameters": {"theta": 2},
+  "environment": {"R": "4.4.1", "harmony": "1.2.0"},
+  "command": ["Rscript", "2.细胞聚类/1.Script/01.Script-Harmony.R"],
+  "input_complete": true
+}
+```
+
+`finish.json`：
+
+```json
+{
+  "idempotency_key": "harmony-v1-finish",
+  "execution_status": "succeeded",
+  "exit_code": 0,
+  "outputs": [{"relpath": "2.细胞聚类/4.Result/harmony_v1.rds", "kind": "output"}],
+  "evidence": {"metrics": {"cells": 8123}}
+}
+```
+
+Agent 应为每次登记生成并保存一个幂等键。以同一键和相同参数重试时，返回同一个运行及其当前状态。
+有意重跑时使用新键。提供退出码时，`succeeded` 对应 0，`failed` 对应非零。
+
+## 核心概念
+
+- **Run（运行版本）**：输入、实际参数、脚本指纹绑定后不可原地改写；改参数就产生新版本。
+- **四种状态分离**：`execution_status`（跑没跑成）、`validation_status`、`review_status`（探索/接受/拒绝）、
+  `validity`（依赖与登记是否仍然自洽）。**跑成功 ≠ 科学正确**。
+- **Branch（探索分支）**：tips ∪ 全部祖先 = 闭包。接受一个分支不会自动剪掉其他分支。
+- **Plan（操作计划）**：`--dry-run` 预览 → `--prepare` 冻结计划（含 digest、base_revision、过期时间）→
+  `plan apply`。任何状态变化都会让旧计划失效。
+
+## 命令速查
+
+| 命令 | 说明 |
+|---|---|
+| `bioflow init [--dry-run]` | 初始化/预览；不覆盖既有配置 |
+| `bioflow status` | 项目、模块、运行、分支、文档状态与告警 |
+| `bioflow config show` | 合并后的规范与来源（默认 → profile → 项目） |
+| `bioflow module register/prepare/list` | 登记一级模块、创建标准子目录 |
+| `bioflow node create/list` | 逻辑节点 |
+| `bioflow run register/finish/inspect/list` | 运行登记与检查 |
+| `bioflow run invalidate <run-id> --reason ... --dry-run\|--prepare` | 级联失效（`node invalidate` 为别名） |
+| `bioflow graph --format tree\|json\|dot` | 依赖图 |
+| `bioflow graph --format mermaid` | 可直接粘贴到 Markdown 的依赖图 |
+| `bioflow branch create/show/compare/accept/prune` | 探索分支 |
+| `bioflow plan list/show/apply/approve` | 计划与一次性令牌 |
+| `bioflow artifact register/list/archive/restore` | 成果登记与安全归档 |
+| `bioflow gc [--purge <id> --dry-run\|--prepare]` | 查看归档；永久回收需显式计划（默认关闭） |
+| `bioflow context` | 支持按模块、分支、关键词和 `--review-status` 筛选；`--include-history` 返回历史运行供诊断 |
+| `bioflow index rebuild/stats` | 重建/查看 FTS5 检索索引 |
+| `bioflow env collect/list` | 固定探针采集环境证据（不执行分析脚本） |
+| `bioflow checkpoint save/show` | 会话检查点 |
+| `bioflow progress inspect/preview/prepare/apply` | 正式进度文档（结构检查 + 差异预览 + 原子替换） |
+| `bioflow params list/record` | 实际参数与环境 |
+| `bioflow validate` | 规范校验（`manual` 项必须人工确认） |
+| `bioflow doctor` | 数据库、路径、计划与文件操作一致性诊断 |
+| `bioflow recover [--apply]` | 扫描/修补归档中断等可证明一致的状态 |
+| `bioflow backup --to <file>` | 备份状态数据库 |
+| `bioflow gc` | 只报告已归档对象；V0.1 不物理删除 |
+| `bioflow mcp` | 启动 stdio MCP 服务 |
+
+全局参数：`--project <绝对路径>`、`--json`、`--version`。`--project` 和 `--json` 写在子命令之前或之后都可以
+（例如 `bioflow status --json`）；不给 `--project` 时从当前目录向上查找已初始化的项目。
+
+`--json` 统一 envelope：
+
+```json
+{"ok": true, "project_id": "...", "revision": 14, "data": {}, "warnings": [], "error": null}
+```
+
+退出码：`0` 成功、`2` 参数错误、`3` 对象不存在、`4` 状态冲突、`5` 安全拒绝、`6` IO/数据库、`7` 校验失败。
+
+## 项目上下文与 Codex 技能
+
+接手项目和管理分析分支用默认 `mcp`。调用 `open_project` 查看模块布局、可用结果、分支和三份根目录文档。
+用 `create_branch` 关联末端运行，用 `compare_branches` 核对候选路径。保存和恢复检查点时传入对应的
+`module_id` 和 `branch_id`，避免同名会话切换到其他分支。
+
+[skills](skills/) 提供七个按需加载的 Codex 技能，详细分工和调用示例见[项目接入指南](docs/INTEGRATIONS.md#项目接手和技能)。
+可将需要的 `skills/bioflow-*` 目录复制到 `$CODEX_HOME/skills/`，未设置时使用 `~/.codex/skills/`。
+安装 Python 包不会自动改写 Codex 配置。新项目可用 `bioflow init --agents-snippet` 生成接入指引供合并。
+
+## MCP 接入
+
+只需要登记外部作业并跨会话续接时，可在下方 `args` 的 `"mcp"` 后追加 `"--agent"`。
+该模式只提供 `get_context`、`start_handoff`、`resume_session`、`finish_handoff`。
+[交接参数与重试规则](docs/INTEGRATIONS.md#外部作业交接模式)中列出了调用顺序。以下为默认完整模式。
+
+```json
+{
+  "mcpServers": {
+    "bioflow": {
+      "command": "/path/to/.venv/bin/bioflow",
+      "args": ["--project", "/data/Project/Safflower_scRNAseq", "mcp"]
+    }
+  }
+}
+```
+
+- 项目根在启动时固定，工具参数不接受路径，无法切换到其他项目。
+- 只读工具：`open_project`、`get_project_status`、`get_project_policy`、`get_context`、`get_analysis_graph`、
+  `resume_session`、`get_checkpoint`、`find_nodes`、`compare_branches`、`get_plan_approval`、`inspect_node`、
+  `list_external_jobs`、`list_artifacts`、`validate_outputs`、`preview_invalidation`、
+  `preview_prune`、`preview_progress`。
+- 登记工具：`create_branch`、`register_analysis`、`finish_analysis`、`register_artifact`、`save_checkpoint`
+  和 `record_job_observation`（设 `BIOFLOW_MCP_READONLY=1` 可全部关闭写入）。
+- 受控变更：`invalidate_node`、`accept_branch`、`prune_branch` 只接受
+  `approved_plan_token`，令牌必须由本地 CLI `bioflow plan approve <plan-id>` 签发，一次性、绑定计划与 revision。
+- 没有永久删除、归档、正式进度写入、任意命令执行入口。
+
+换会话后用 `resume_session(session_key=...)` 一次读取任务、下一步、运行参数、实际输入产物及外部作业观测。
+需要完整检查点或按检查点 ID、模块和分支定位时，可用 `get_checkpoint`。
+`register_analysis`、`finish_analysis` 和 `save_checkpoint` 通过 MCP 提供嵌套参数 schema。
+`get_context` 默认精简，`save_checkpoint` 和 `finish_analysis` 默认返回可用于验收的持久化回执。
+这三个工具支持 `detail="full"` 读取完整字段。
+`get_context` 在关键词无匹配时返回空结果和 `no_matches`，并报告执行、校验和审阅状态。
+探索性运行的科研结论仍待确认。已删除或发生元数据变化的文件列在 `unavailable_artifacts` 中。
+
+Agent 可用 `find_nodes` 获取运行登记所需的节点 ID，用 `compare_branches` 对比输入、参数、指标和共享运行。
+需要变更项目状态时，`prepare_approval` 返回待审计划的摘要、影响、有效期和审阅命令。
+Agent 把说明交给用户。用户核对并签发一次性令牌后，Agent 调用指定的 MCP 工具应用计划。
+
+外部作业用 `record_job_observation` 保存调度器命名空间、作业 ID、状态、观测时间和项目内日志路径。
+换会话后用 `resume_session` 查看关联作业，或用 `list_external_jobs` 单独查询。
+实际运行结果由 `finish_analysis` 登记。 [外部作业接入示例](docs/INTEGRATIONS.md#外部作业交接)
+
+## 安全边界
+
+- 路径校验：拒绝绝对路径、`..`、符号链接组件、`.bioflow` 元数据与 `Database/` 等受保护目录。
+- 原始数据只登记（`ownership=external`、`protected=true`），永不移动或删除。
+- 大文件只记元数据指纹；归档/恢复/永久回收前强制重新计算 SHA-256 并拒绝不匹配。
+- 写操作在 `BEGIN IMMEDIATE` 事务内完成并写审计事件；同一项目单写入进程（文件锁）。
+- 归档采用可恢复状态机 + 逐文件操作日志；`doctor` 给出重试/补登记/人工处理建议，绝不盲目覆盖。
+- 正式进度写入：SHA-256 前缀校验 + 临时文件 + 同目录原子替换；不支持的结构直接拒绝，不猜测格式。
+- 永久回收默认关闭（`cleanup.permanent_delete_enabled: false`），只能由 CLI 通过
+  `gc --purge` → `plan apply` 完成；artifact 行、指纹与墓碑事件保留，MCP 无此入口。
+
+## 版本状态（V0.2）
+
+- P0（FR-01 ~ FR-17）：全部完成。
+- FR-18 永久回收：已实现，默认关闭，只能由 CLI 计划确认；保留墓碑，MCP 无入口。
+- FR-19 校验：`validate --deep` 支持 Python/R/Shell 语法、TIFF DPI、PDF 字号、XLSX 字体/冻结窗格/筛选；
+  字体渲染与图注语义仍为人工项；缺少可选库时降级为 `manual`。
+- FR-20 检索：SQLite FTS5（优先 trigram，回退 unicode61 + LIKE），`index rebuild/stats` 可重建；状态始终实时过滤。
+- FR-21 环境：`env collect` 使用固定探针（platform/python/R sessionInfo），保存为未确认证据，不执行分析脚本。
+- FR-22 恢复：`recover` 只补登记可证明一致的归档中断与缺失文件；指纹漂移只报告，不自动刷新或失效。
+- FR-23 平台扩展：提供 Mermaid 图与 Codex/Claude Code/Snakemake 集成说明，不自动改写客户端配置。
+- FR-13 增强：`progress inspect` 只读检查真实模板结构；一级章节标题可用配置适配，不猜测格式。
+
+V1.0 仍要求真实科研项目（只读副本）上的验证与多客户端实测，不能由合成数据替代。
+发布前检查见 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)。
+真实项目只读验收：`python scripts/readonly_acceptance.py --project <只读副本>`，
+说明见 [docs/REAL_PROJECT_VALIDATION.md](docs/REAL_PROJECT_VALIDATION.md)。
+
+## 开发
+
+```bash
+pip install -e '.[dev,mcp]'
+pytest -q
+ruff check src tests
+```
+
+当前阶段、测试证据与设计取舍见 `docs/DEVELOPMENT.md`、`docs/DESIGN_DECISIONS.md`。
+示例（合成数据）：`examples/synthetic_scRNAseq/`。
+
+## 许可
+
+MIT（发布前由项目所有者最终确认）。
