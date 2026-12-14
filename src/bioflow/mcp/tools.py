@@ -35,12 +35,12 @@ from ..services import artifacts as artifacts_service
 from ..services import branches as branches_service
 from ..services import checkpoints as checkpoints_service
 from ..services import context as context_service
+from ..services import discovery, handoff, overview, workspace
 from ..services import external_jobs as external_jobs_service
 from ..services import nodes as nodes_service
 from ..services import plans as plans_service
 from ..services import project as project_service
 from ..services import validators as validators_service
-from ..services import workspace
 
 WRITES_ENABLED = os.environ.get("BIOFLOW_MCP_READONLY", "0") != "1"
 APPROVAL_SPEC_ADAPTER = TypeAdapter(ApprovalSpec)
@@ -58,10 +58,10 @@ def _session(root: Path) -> Session:
     return Session.open(project=str(root), interface="mcp")
 
 
-def _call(root: Path, fn) -> dict[str, Any]:
+def _call(root: Path, fn, *, read_only: bool = False) -> dict[str, Any]:
     session = None
     try:
-        session = _session(root)
+        session = Session.open(project=root, interface="mcp", read_only=True) if read_only else _session(root)
         data = fn(session)
         return {
             "ok": True,
@@ -108,6 +108,63 @@ def _write_guard() -> None:
 # --------------------------------------------------------------------------- #
 # R tools
 # --------------------------------------------------------------------------- #
+def scan_project(
+    root: Path, modules: list[str] | None = None, section: str = "modules",
+    offset: int = 0, limit: int = 20,
+) -> dict[str, Any]:
+    return _call(
+        root,
+        lambda session: discovery.page(session, modules, section, offset, limit),
+        read_only=True,
+    )
+
+
+def get_project_health(
+    root: Path,
+    severity: str | None = None,
+    offset: int = 0,
+    limit: int = 20,
+) -> dict[str, Any]:
+    return _call(
+        root,
+        lambda s: overview.health_report(s, severity=severity, offset=offset, limit=limit),
+        read_only=True,
+    )
+
+
+def get_handoff(
+    root: Path,
+    session_key: str | None = None,
+    checkpoint_id: str | None = None,
+    limit: int = 5,
+) -> dict[str, Any]:
+    return _call(
+        root,
+        lambda s: handoff.brief(
+            s, session_key=session_key, checkpoint_id=checkpoint_id, limit=limit
+        ),
+        read_only=True,
+    )
+
+
+def get_dashboard(root: Path) -> dict[str, Any]:
+    return _call(root, lambda s: overview.dashboard(s, summary=True), read_only=True)
+
+
+def get_file_impact(
+    root: Path,
+    path: str | None = None,
+    section: str = "runs",
+    offset: int = 0,
+    limit: int = 20,
+) -> dict[str, Any]:
+    return _call(
+        root,
+        lambda s: overview.impact_page(s, path=path, section=section, offset=offset, limit=limit),
+        read_only=True,
+    )
+
+
 def get_project_status(root: Path, module_id: str | None = None) -> dict[str, Any]:
     def action(session: Session):
         mid = module_id
@@ -142,10 +199,17 @@ def get_context(
     review_status: ReviewStatus | None = None,
     session_key: str | None = None,
     detail: str = "full",
+    top_k: int | None = None,
+    cursor: str | None = None,
+    since: str | None = None,
 ) -> dict[str, Any]:
     def action(session: Session):
         return context_service.get_context(
-            session,
+            cursor=cursor,
+            since=since,
+            detail=detail,
+            top_k=top_k,
+            session=session,
             query=query,
             module_id=module_id,
             branch_id=branch_id,
@@ -153,10 +217,9 @@ def get_context(
             max_chars=max_chars,
             review_status=review_status,
             session_key=session_key,
-            compact=detail == "compact",
         )
 
-    return _call(root, action)
+    return _call(root, action, read_only=True)
 
 
 def get_checkpoint(
@@ -182,16 +245,18 @@ def get_checkpoint(
 
 def resume_session(
     root: Path, session_key: str, *, module_id: str | None = None, branch_id: str | None = None,
+    detail: str = "full", max_chars: int | None = None, since: str | None = None, compare_session: str | None = None,
 ) -> dict[str, Any]:
     def action(session: Session):
         handoff = checkpoints_service.resume_session(
             session, session_key=session_key, module_id=module_id, branch_id=branch_id,
+            detail=detail, max_chars=max_chars, since=since, compare_session=compare_session,
         )
         if handoff is None:
             raise NotFoundError("指定会话键没有检查点")
         return handoff
 
-    return _call(root, action)
+    return _call(root, action, read_only=True)
 
 
 def get_analysis_graph(
@@ -214,7 +279,7 @@ def inspect_node(root: Path, run_id: str) -> dict[str, Any]:
         run = nodes_service.resolve_run(session, run_id)
         return nodes_service.inspect_run(session, run["id"])
 
-    return _call(root, action)
+    return _call(root, action, read_only=True)
 
 
 def find_nodes(
@@ -226,12 +291,30 @@ def find_nodes(
 
 
 def open_project(
-    root: Path, *, module: str | None = None, branch: str | None = None, query: str | None = None,
-    document: str | None = None, offset: int = 0, branch_offset: int = 0,
+    root: Path,
+    *,
+    module: str | None = None,
+    branch: str | None = None,
+    query: str | None = None,
+    document: str | None = None,
+    offset: int = 0,
+    branch_offset: int = 0,
+    detail: str = "compact",
 ) -> dict[str, Any]:
-    return _call(root, lambda s: workspace.open_project(
-        s, module=module, branch=branch, query=query, document=document, offset=offset, branch_offset=branch_offset,
-    ))
+    return _call(
+        root,
+        lambda s: workspace.open_project(
+            s,
+            module=module,
+            branch=branch,
+            query=query,
+            document=document,
+            offset=offset,
+            branch_offset=branch_offset,
+            detail=detail,
+        ),
+        read_only=True,
+    )
 
 
 def create_branch(root: Path, name: str, tips: list[str], module_id: str | None = None) -> dict[str, Any]:
@@ -301,8 +384,31 @@ def preview_prune(root: Path, branch_ids: list[str], keep: list[str] | None = No
     return _call(root, action)
 
 
+def inspect_documents(root: Path) -> dict[str, Any]:
+    from ..services import progress
+
+    def action(session: Session):
+        return {
+            "progress": progress.inspect_progress(session),
+            "parameters": progress.inspect_parameters(session),
+        }
+
+    return _call(root, action, read_only=True)
+
+
+def preview_parameters(
+    root: Path, module_id: str, section: str, *, append: bool = False
+) -> dict[str, Any]:
+    from ..services import progress
+
+    return _call(
+        root, lambda s: progress.preview_parameters(s, module_id, section, append=append),
+        read_only=True,
+    )
+
+
 def preview_progress(root: Path, module_id: str, summary_line: str | None = None,
-                     section_lines: list[str] | None = None) -> dict[str, Any]:
+                     section_lines: list[str] | None = None, *, append: bool = False) -> dict[str, Any]:
     from ..core.models import ProgressUpdateSpec
     from ..services import progress as progress_service
 
@@ -311,12 +417,13 @@ def preview_progress(root: Path, module_id: str, summary_line: str | None = None
             module_id=module_id,
             summary_line=summary_line,
             section_lines=section_lines or [],
+            append=append,
         )
         preview = progress_service.preview_progress(session, spec)
         preview.pop("new_text", None)
         return preview
 
-    return _call(root, action)
+    return _call(root, action, read_only=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -421,18 +528,18 @@ def register_artifact(
 
 
 def save_checkpoint(
-    root: Path, checkpoint_spec: CheckpointSpec | dict[str, Any], *, detail: str = "full"
+    root: Path, checkpoint_spec: CheckpointSpec | dict[str, Any], *, detail: str = "full", context_token: str | None = None, memory_token: str | None = None
 ) -> dict[str, Any]:
     def action(session: Session):
         _write_guard()
         spec = CheckpointSpec.model_validate(checkpoint_spec)
-        checkpoint = checkpoints_service.save_checkpoint(session, spec)
+        checkpoint = checkpoints_service.save_checkpoint(session, spec, context_token=context_token, memory_token=memory_token)
         if detail == "compact":
             task = checkpoint["task"]
             return {
                 "id": checkpoint["id"],
                 "session_key": checkpoint["session_key"],
-                "task": {key: task[key] for key in ("task", "run_ids", "artifact_ids")},
+                "task": {key: task[key] for key in ("task", "run_ids", "artifact_ids", "context_token", "memory_token") if key in task},
             }
         return checkpoint
 

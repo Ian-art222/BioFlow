@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from .. import SCHEMA_VERSION, __version__
-from ..core.errors import ConflictError, NotFoundError, SafetyError
+from ..core.errors import ConflictError, SafetyError
 from ..core.ids import new_id, now_iso
 from ..core.paths import resolve_project_path
 from ..core.policy import template_config_text
 from ..runtime import CONFIG_FILE, STATE_DB, STATE_DIR, Session, find_project_root
 from ..storage.database import Database
+from .document_state import document_state
 
 SUB_DIRS = ("plans", "checkpoints", "trash")
 RULES_FILE = "AGENTS.md"
@@ -159,93 +160,73 @@ def init_project(
     }
 
 
-def project_status(session: Session, *, module_id: str | None = None) -> dict[str, Any]:
+def _registered_status(session: Session, *, module_id: str | None = None) -> dict[str, Any]:
     repo = session.repo
     meta = repo.meta()
 
-    modules = repo.modules()
-    if module_id:
-        try:
-            modules = [repo.module(module_id)]
-        except NotFoundError:
-            raise
-
-    runs = repo.runs()
-    nodes = repo.nodes()
-
+    modules = [repo.module(module_id)] if module_id else repo.modules()
+    # The module filter limits the detailed rows. Totals and alerts remain project-wide.
+    per_module = repo.module_counts()
+    module_fields = ("nodes", "runs", "valid_runs", "invalidated_runs")
+    totals = {
+        key: sum(row[key] for row in per_module.values())
+        for key in (*module_fields, "unverified_runs")
+    }
     module_rows = []
     for module in modules:
-        module_nodes = [n for n in nodes if n["module_id"] == module["id"]]
-        node_ids = {n["id"] for n in module_nodes}
-        module_runs = [r for r in runs if r["node_id"] in node_ids]
-        module_rows.append(
-            {
-                **module,
-                "nodes": len(module_nodes),
-                "runs": len(module_runs),
-                "valid_runs": sum(1 for r in module_runs if r["validity"] == "valid"),
-                "invalidated_runs": sum(
-                    1 for r in module_runs if r["validity"] == "invalidated"
-                ),
-            }
-        )
+        counts = per_module.get(module["id"], {})
+        module_rows.append({**module, **{key: counts.get(key, 0) for key in module_fields}})
 
     branches = []
+    by_branch = repo.branch_tip_states()
     for branch in repo.branches():
-        tips = repo.tips(branch["id"])
-        tip_runs = repo.runs(ids=tips) if tips else []
-        usable = all(
+        tip_runs = by_branch.get(branch["id"], [])
+        usable = bool(tip_runs) and all(
             r["execution_status"] == "succeeded" and r["validity"] == "valid" for r in tip_runs
-        ) if tip_runs else False
+        )
         branches.append(
             {
                 "id": branch["id"],
                 "name": branch["name"],
                 "status": branch["status"],
-                "tips": tips,
+                "tips": [r["run_id"] for r in tip_runs],
                 "usable": usable,
                 "module_id": branch["module_id"],
             }
         )
 
-    artifacts = repo.artifacts()
-    by_storage: dict[str, int] = {}
-    for artifact in artifacts:
-        by_storage[artifact["storage_status"]] = by_storage.get(artifact["storage_status"], 0) + 1
-
+    by_storage = repo.artifact_storage_counts()
     warnings: list[dict[str, Any]] = []
-    invalidated = [r for r in runs if r["validity"] == "invalidated"]
+    invalidated = totals["invalidated_runs"]
     if invalidated:
         warnings.append(
             {
                 "code": "invalidated_runs_present",
-                "message": f"{len(invalidated)} 个运行已失效，其结论不进入默认上下文",
+                "message": f"{invalidated} 个运行已失效，其结论不进入默认上下文",
             }
         )
-    unverified = [r for r in runs if r["validity"] == "unknown"]
+    unverified = totals["unverified_runs"]
     if unverified:
         warnings.append(
             {
                 "code": "unverified_runs_present",
-                "message": f"{len(unverified)} 个运行尚未验证有效性",
+                "message": f"{unverified} 个运行尚未验证有效性",
             }
         )
-    missing = [a for a in artifacts if a["storage_status"] == "missing"]
+    missing = by_storage.get("missing", 0)
     if missing:
         warnings.append(
-            {"code": "missing_artifacts", "message": f"{len(missing)} 个成果文件缺失"}
+            {"code": "missing_artifacts", "message": f"{missing} 个成果文件缺失"}
         )
-    pending_plans = repo.plans(status="prepared")
+    pending_plans = repo.prepared_plan_ids()
     if pending_plans:
         warnings.append(
             {
                 "code": "pending_plans",
                 "message": f"{len(pending_plans)} 个待确认计划未应用",
-                "plan_ids": [p["id"] for p in pending_plans],
+                "plan_ids": pending_plans,
             }
         )
-
-    documents = _document_state(session, warnings)
 
     return {
         "project": {
@@ -262,54 +243,21 @@ def project_status(session: Session, *, module_id: str | None = None) -> dict[st
         "modules": module_rows,
         "counts": {
             "modules": len(module_rows),
-            "nodes": len(nodes),
-            "runs": len(runs),
-            "valid_runs": sum(1 for r in runs if r["validity"] == "valid"),
-            "invalidated_runs": len(invalidated),
-            "unverified_runs": len(unverified),
-            "artifacts": len(artifacts),
+            **totals,
+            "artifacts": sum(by_storage.values()),
             "artifacts_by_storage": by_storage,
             "branches": len(branches),
         },
         "branches": branches,
-        "documents": documents,
         "warnings": warnings,
     }
 
 
-def _document_state(session: Session, warnings: list[dict[str, Any]]) -> dict[str, Any]:
-    policy = session.policy
-    result: dict[str, Any] = {}
-    for kind, rel in (
-        ("progress", policy.documents.progress),
-        ("parameters", policy.documents.parameters),
-    ):
-        path = session.root / rel
-        info: dict[str, Any] = {"path": rel, "exists": path.exists()}
-        if path.exists():
-            info["size"] = path.stat().st_size
-            latest = session.repo.latest_document_export(kind, rel)
-            info["last_bioflow_update"] = latest["timestamp"] if latest else None
-            if latest is None:
-                info["note"] = "尚无 BioFlow 显式更新记录"
-            else:
-                info["stale"] = False
-        result[kind] = info
-    # a formal document older than the most recent invalidation is potentially stale
-    events = session.repo.events(limit=200)
-    last_invalidation = next(
-        (e for e in events if e["action"] == "cascade_invalidate"), None
-    )
-    if last_invalidation:
-        result["possibly_stale"] = True
-        warnings.append(
-            {
-                "code": "formal_documents_may_be_stale",
-                "message": "发生失效后正式进度文档未自动修改；如需更新请显式执行 progress preview/apply",
-                "since_revision": last_invalidation["revision"],
-            }
-        )
-    return result
+def project_status(session: Session, *, module_id: str | None = None) -> dict[str, Any]:
+    data = _registered_status(session, module_id=module_id)
+    data["documents"], alerts = document_state(session)
+    data["warnings"].extend(alerts)
+    return data
 
 
 def require_session(path: str | None = None) -> Session:

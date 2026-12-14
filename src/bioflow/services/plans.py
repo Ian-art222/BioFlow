@@ -156,6 +156,12 @@ def apply_plan(
     _check_plan_usable(session, plan, digest)
 
     kind = plan["kind"]
+    if kind in {"workspace_upgrade", "workspace_rollback"}:
+        from .upgrades import apply_upgrade
+
+        if session.interface != "cli" or token is not None or not digest:
+            raise SafetyError("工作区升级或回滚仅允许本地 CLI 使用计划摘要应用")
+        return apply_upgrade(session, plan)
     if kind in FILE_KINDS:
         from . import cleanup
 
@@ -176,7 +182,19 @@ def apply_plan(
                 "项目状态已变化，计划已过期",
                 details={"expected": plan["base_revision"], "current": current},
             )
-        if kind == "invalidate":
+        if kind == "dependency_revision":
+            from .dependency_versions import apply_revision
+
+            if session.interface != "cli" or token is not None or not digest:
+                raise SafetyError("修正依赖仅允许本地 CLI 使用计划摘要应用")
+            result = apply_revision(session, repo, tx, plan)
+        elif kind == "discovery":
+            from .discovery import apply_discovery
+
+            if session.interface != "cli" or token is not None or not digest:
+                raise SafetyError("候选登记仅允许本地 CLI 使用计划摘要应用")
+            result = apply_discovery(session, repo, tx, plan)
+        elif kind == "invalidate":
             from .nodes import apply_invalidation
 
             result = apply_invalidation(session, repo, tx=tx, plan=plan)
@@ -256,6 +274,12 @@ def approve_plan(session: Session, plan_id: str, *, ttl_minutes: int = TOKEN_TTL
     with session.write(bump_revision=False) as tx:
         repo = Repository(tx.conn)
         plan = repo.plan(plan_id)
+        if plan["kind"] == "dependency_revision":
+            raise SafetyError("依赖修正不签发 MCP 令牌")
+        if plan["kind"] == "discovery":
+            raise SafetyError("候选登记不签发 MCP 令牌")
+        if plan["kind"] in {"workspace_upgrade", "workspace_rollback"}:
+            raise SafetyError("工作区升级或回滚不签发 MCP 令牌")
         blockers = approval_blockers(plan, tx.revision)
         if blockers:
             raise ConflictError(

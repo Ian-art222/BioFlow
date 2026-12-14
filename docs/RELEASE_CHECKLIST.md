@@ -1,46 +1,59 @@
-# 发布与 V1.0 验收清单
+# BioFlow 1.0.7 发布清单
 
-本文件区分"0.2.0 已验证"与"V1.0 仍需真实环境确认"，避免把合成数据结果当成最终发布依据。
+1.0.7 为本地构建版本。源码、项目虚拟环境、CLI、便携程序版本与 wheel 元数据应一致。
+发布文件及校验和保存在本地 dist 目录。未向公共仓库推送或发布。
 
-## 0.2.0 已验证（本机 Linux）
+## 本地验收
 
-- [x] 256 个测试通过，0 skipped；覆盖率 90%
-- [x] `ruff check src tests examples` 通过
-- [x] wheel 在干净 venv 安装，`bioflow --version`、`--help`、`doctor` 正常
-- [x] 合成 scRNA-seq 全链路演示：初始化、运行、分支、失效、进度、永久回收、诊断
-- [x] 原始数据哈希在演示前后不变
-- [x] schema v1 → v2 自动迁移；损坏数据库拒绝覆盖
-- [x] Python 3.11.18 独立 venv 全量测试通过（256 passed）
-- [x] 只读验收脚本在合成项目上验证 `read_only_verified=true`
+- [x] Python 3.11 和 3.12 回归，Ruff 静态检查和 git diff 空白检查，详见 [开发记录](DEVELOPMENT.md)。
+- [x] 合成回执重放、冲突处理、作用域隔离、预算调整、跨会话任务恢复及历史压缩。
+- [x] 完整与增量缓存对照、1 万运行与 3 万条依赖、百万文件目录统计、8 进程串行提交。
+- [x] 工作区离线升级、显式回滚、备份篡改阻断、切换时异常恢复与旧 schema 升级测试。
+- [x] 独立安装目录复用已有运行依赖，运行 CLI 和便携工作区，通过标准及只读精简 MCP stdio 验收。
+- [x] 撤销临时合成工作区的写权限后执行七项只读验收，含状态库的文件元数据保持一致。
 
-## 0.2.0 使用前人工检查
+- [x] 原只读副本与隔离长期任务的 Codex 交接均已核对。长期任务覆盖 512 个连续检查点及后续三次更新，详见[开发记录](DEVELOPMENT.md)。
 
-- [ ] 备份状态库：`bioflow backup --to /path/state-$(date +%F).sqlite`
-- [ ] 若要启用永久回收：确认 `cleanup.permanent_delete_enabled: true` 的影响范围，
-      先用 `--dry-run` 查看 blocked 原因，再 `--prepare`
-- [ ] 首次在真实项目运行 `bioflow doctor` 与 `bioflow validate`
-- [ ] 确认团队知道：`progress`、`params`、永久回收只能由人显式执行
+- [x] 在独立模型会话中验证脱敏交接、补读与第二轮接续，核对实际 Token 回执。测试范围及限制见[开发记录](DEVELOPMENT.md)。
 
-## V1.0 发布门槛（尚未全部满足）
+- [x] 已完成四条独立任务线的六轮交接对照，核对补读、冻结、解除冻结和真实模型回执。
 
-- [ ] 在一个真实科研项目的**只读副本**上完成初始化、登记、上下文恢复、失效演练
-- [ ] 在真实项目只读副本上运行 `scripts/readonly_acceptance.py` 并保存报告
-- [ ] 用真实 `Project_Progress.txt` / `Project_Parameters.txt` 核对模板解析规则
-- [ ] 在目标 HPC/NFS 路径复跑全量测试
-- [ ] NFS 上验证文件锁与 SQLite journal 策略（可能需要把状态库放本地磁盘）
-- [ ] 至少一个 Codex 或 Claude Code 客户端完成真实 MCP 会话（含压缩后 checkpoint 恢复）
-- [ ] 永久回收在真实数据副本上演练：备份、墓碑、失败恢复、不可恢复说明
-- [ ] 确认包名、许可证、版本号与发布渠道（PRD 第 13 节）
+- [x] 四个任务键共 24 轮模型交接，包含同名任务、引用重排、中断模拟与任务重开。测试限制见[开发记录](DEVELOPMENT.md)。
 
-## 发布命令
+- [x] 从前 24 轮终态追加 28 轮配对盲测，覆盖跨任务条件、版本回退与历史重开。两版安装包分别回放 28 条交接，核对模型回执及副本元数据。
+
+## 现场与正式发布前仍需确认
+
+- [x] 已在授权真实副本上完成文档核对与[只读验收](REAL_PROJECT_VALIDATION.md)，两次元数据变化均为零。详见[开发记录](DEVELOPMENT.md)。
+- [ ] 该历史项目仍有 26 个脚本位置错误和 1 个参数模块缺项。严格校验未通过，文档与原始路径保留。
+- [ ] 在目标 HPC/NFS 上复测高负载和跨节点读写，核对锁、日志、网络中断和恢复。单机 XFS 的 Open MPI、多 NUMA 进程与事务中断已通过。
+- [x] Codex 实际宿主已自动执行原生 Hook，完成启动、压缩、恢复旧线程及新线程交接。模型端是本机固定响应，未连接外部模型。
+- [x] 已在合成项目模拟锁服务故障、失效句柄、锁文件被替换、提交前中断及提交确认丢失。
+- [ ] 在授权的隔离演练环境验收备份、墓碑、失败恢复和不可恢复提示。永久回收默认关闭。
+- [ ] 确认对外包名、MIT 许可证及发布渠道，审批后再发布。
+
+## 离线复核
+
+以下命令在已备好开发依赖和 Hatchling 的环境执行。发行包的版本来自
+`src/bioflow/__init__.py`。程序升级与回滚参见[集成文档](INTEGRATIONS.md#离线升级工作区程序)。
 
 ```bash
 python -m pytest
-python -m ruff check src tests examples
-python -m pip wheel . --no-deps -w dist
-python -m venv /tmp/bioflow-release
-/tmp/bioflow-release/bin/pip install 'dist/bioflow-0.2.0-py3-none-any.whl[mcp]'
-/tmp/bioflow-release/bin/bioflow --version
+python -m ruff check src tests scripts examples
+git diff --check
+python -m hatchling build -t wheel -t sdist
+python scripts/release_check.py
+(cd dist && sha256sum -c SHA256SUMS-1.0.7)
 ```
 
-V1.0 之前不要把 0.2.0 的宣传语写成"已完成真实项目验证"。
+`release_check.py` 比对 wheel 内的源码、模板、迁移、技能、许可证和版本。
+SHA256SUMS 只用于校验对应构建的文件完整性，可信来源仍需独立确认。
+在已安装依赖的目标虚拟环境内使用以下命令。
+
+```bash
+python -m pip install --no-index --no-deps dist/bioflow-1.0.7-py3-none-any.whl
+python -m pip check
+bioflow --version
+```
+
+已有项目先保留一致的状态库备份。工作区回滚只交换程序目录，无法撤回数据库迁移或科研数据变更。

@@ -41,12 +41,23 @@ def _page(root: Path, name: str, offset: int) -> dict[str, Any]:
 
 def open_project(
     session: Session, *, module: str | None = None, branch: str | None = None, query: str | None = None,
-    document: str | None = None, offset: int = 0, branch_offset: int = 0,
+    document: str | None = None, offset: int = 0, branch_offset: int = 0, detail: str = "compact",
 ) -> dict[str, Any]:
+    if detail not in {"compact", "index"}:
+        raise UsageError("项目概览仅支持 compact 或 index")
     if offset < 0 or branch_offset < 0 or (offset and not document):
         raise UsageError("分页位置必须非负，文档续读需指定 document")
     repo = session.repo
     selected = resolve_module(session, module) if module else None
+    mid = selected["id"] if selected else None
+    if document is None:
+        branches = repo.branch_page(mid, branch_offset, BRANCH_PAGE + 1)
+        page = {
+            "branches": branches[:BRANCH_PAGE],
+            "next_branch_offset": branch_offset + BRANCH_PAGE if len(branches) > BRANCH_PAGE else None,
+        }
+        if branch_offset:
+            return page
     policy = session.bundle.applicable_to(selected)
     names = {"progress": policy.documents.progress, "parameters": policy.documents.parameters}
     if document is None or document == "rules":
@@ -57,18 +68,15 @@ def open_project(
         return {"documents": {document: _page(session.root, names[document], offset)}}
 
     chosen = (repo.branch_by_name(branch) or repo.branch(branch)) if branch else None
-    mid = selected["id"] if selected else None
-    branches = [b for b in repo.branches() if not mid or b["module_id"] == mid]
-    end = branch_offset + BRANCH_PAGE
     return {
-        "documents": {key: _page(session.root, name, 0) for key, name in names.items()},
+        "documents": {
+            key: _page(session.root, name, 0) if key == "rules" or detail == "compact"
+            else {"path": name, "status": "deferred"}
+            for key, name in names.items()
+        },
         "resources": policy.resources.model_dump(),
         "layout": prepare_module(session, module_id=mid, dry_run=True)["actions"] if mid else [],
-        "branches": [
-            {"id": b["id"], "name": b["name"], "module_id": b["module_id"], "status": b["status"],
-             "tips": repo.tips(b["id"])} for b in branches[branch_offset:end]
-        ],
-        "next_branch_offset": end if len(branches) > end else None,
+        **page,
         "context": get_context(session, module_id=mid, branch_id=chosen["id"] if chosen else None,
-                               query=query, compact=True),
+                               query=query, detail=detail),
     }

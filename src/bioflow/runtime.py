@@ -66,11 +66,12 @@ class Session:
         start: Path | None = None,
         interface: str = "cli",
         actor: str | None = None,
+        read_only: bool = False,
     ) -> Session:
         root = resolve_root(project=project, start=start)
         bundle = load_policy(root)
-        lock = ProjectLock(root / STATE_DIR / "lock")
-        db = Database(root / STATE_DIR / STATE_DB, lock=lock)
+        lock = ProjectLock(root / STATE_DIR / "lock", timeout=bundle.base.project.write_lock_timeout_s)
+        db = Database(root / STATE_DIR / STATE_DB, lock=lock, read_only=read_only)
         session = cls(root, bundle, db, interface=interface, actor=actor)
         # touch the connection early so schema/project errors surface immediately
         session.db.connection  # noqa: B018

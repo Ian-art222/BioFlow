@@ -23,6 +23,9 @@ documents:
   # 真实模板若使用不同的一级章节标题，在这里配置关键字；程序不会自动猜格式。
   progress_summary_heading: 进度模块速览
   progress_records_heading: 模块分析记录
+  # 模块标题默认使用二级标题。按分类嵌套的现有模块可显式设为 3。
+  progress_module_level: 2
+  parameters_module_level: 2
   auto_update_progress: false
   auto_record_confirmed_parameter_events: true
 script:

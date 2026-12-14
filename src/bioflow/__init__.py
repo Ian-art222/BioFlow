@@ -9,7 +9,7 @@ The package is organised in strict layers:
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "1.0.7"
 SCHEMA_VERSION = 4
 
 __all__ = ["__version__", "SCHEMA_VERSION"]

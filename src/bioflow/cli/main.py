@@ -35,6 +35,15 @@ from ..services import branches as branches_service
 from ..services import checkpoints as checkpoints_service
 from ..services import cleanup as cleanup_service
 from ..services import context as context_service
+from ..services import (
+    dependency_versions,
+    discovery,
+    graph_report,
+    handoff,
+    overview,
+    scaffold,
+    upgrades,
+)
 from ..services import doctor as doctor_service
 from ..services import environment as environment_service
 from ..services import index as index_service
@@ -45,7 +54,6 @@ from ..services import plans as plans_service
 from ..services import progress as progress_service
 from ..services import project as project_service
 from ..services import recovery as recovery_service
-from ..services import scaffold
 from ..services import validators as validators_service
 from . import rendering
 
@@ -55,9 +63,11 @@ app = typer.Typer(
     add_completion=False,
     pretty_exceptions_enable=False,
 )
+workspace_app = typer.Typer(help="维护工作区程序副本", no_args_is_help=True)
 module_app = typer.Typer(help="登记与准备分析模块", no_args_is_help=True)
 node_app = typer.Typer(help="逻辑节点与运行登记", no_args_is_help=True)
 run_app = typer.Typer(help="分析运行登记与检查", no_args_is_help=True)
+dependency_app = typer.Typer(help="查看和修正已登记的上游版本", no_args_is_help=True)
 branch_app = typer.Typer(help="探索分支", no_args_is_help=True)
 plan_app = typer.Typer(help="操作计划（预览-确认-应用）", no_args_is_help=True)
 artifact_app = typer.Typer(help="成果登记与归档", no_args_is_help=True)
@@ -69,9 +79,11 @@ index_app = typer.Typer(help="检索索引（FTS5）", no_args_is_help=True)
 env_app = typer.Typer(help="环境观测（固定探针，不执行分析脚本）", no_args_is_help=True)
 
 for name, sub in (
+    ("workspace", workspace_app),
     ("module", module_app),
     ("node", node_app),
     ("run", run_app),
+    ("dependency", dependency_app),
     ("branch", branch_app),
     ("plan", plan_app),
     ("artifact", artifact_app),
@@ -159,7 +171,7 @@ def _print_error(exc: BioFlowError) -> None:
         err_console.print(f"[yellow]提示[/yellow] {exc.recovery_hint}")
 
 
-def _execute(fn, renderer=None, *, needs_session: bool = True, raw_json: bool = False):
+def _execute(fn, renderer=None, *, needs_session: bool = True, raw_json: bool = False, read_only: bool = False):
     """Run a command and emit either the JSON envelope or a human rendering.
 
     ``raw_json`` is for ``graph --format json``: plain JSON data on stdout for
@@ -168,7 +180,7 @@ def _execute(fn, renderer=None, *, needs_session: bool = True, raw_json: bool = 
     session: Session | None = None
     try:
         if needs_session:
-            session = Session.open(project=STATE.project)
+            session = Session.open(project=STATE.project, read_only=read_only)
         data = fn(session)
         if STATE.json:
             print(json.dumps(_envelope(data, session), ensure_ascii=False, indent=2))
@@ -285,6 +297,182 @@ def cmd_init(
             session.close()
 
 
+@workspace_app.command("upgrade", help="预览或生成离线升级计划，仅更新项目内的 BioFlow 程序")
+def cmd_workspace_upgrade(
+    dry_run: bool = typer.Option(False, "--dry-run", help="预览差异（默认）"),
+    prepare: bool = typer.Option(False, "--prepare", help="冻结待确认的升级计划"),
+) -> None:
+    def action(session: Session):
+        _require_choice(dry_run, prepare, message="--dry-run 和 --prepare 不能同时使用")
+        return upgrades.upgrade_workspace(session, prepare=prepare)
+
+    _execute(action, rendering.render_payload, read_only=not prepare or dry_run)
+
+
+@workspace_app.command("rollback", help="按已应用的升级计划 ID 恢复上一个程序副本")
+def cmd_workspace_rollback(
+    upgrade_id: str = typer.Argument(...),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    prepare: bool = typer.Option(False, "--prepare"),
+) -> None:
+    def action(session: Session):
+        _require_choice(dry_run, prepare, message="--dry-run 和 --prepare 不能同时使用")
+        return upgrades.rollback_workspace(session, upgrade_id, prepare=prepare)
+
+    _execute(action, rendering.render_payload, read_only=not prepare or dry_run)
+
+
+@app.command("census", help="流式统计大型目录中的文件数量与大小，不读取文件内容")
+def cmd_census(module: list[str] | None = typer.Option(None, "--module", "-m")) -> None:
+    _execute(lambda session: discovery.census(session, modules=module),
+             rendering.render_payload, read_only=True)
+
+
+@app.command("scan", help="只读扫描已有项目，核对脚本依赖并可选生成登记计划")
+def cmd_scan(
+    format: str = typer.Option("text", "--format", help="text 或离线审核页 html"),
+    review: Path | None = typer.Option(None, "--review", help="读取审核页导出的 JSON 选择"),
+    changes: bool = typer.Option(False, "--changes", help="对照已登记文件，只列出变化"),
+    module: list[str] | None = typer.Option(None, "--module", "-m", help="限定一级目录，可重复"),
+    with_runs: bool = typer.Option(
+        False, "--with-runs", help="把脚本及可核对的依赖列为未验证历史运行候选"
+    ),
+    script: list[str] | None = typer.Option(
+        None, "--script", help="只登记指定脚本，传项目相对路径，可重复"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="只读预览（默认）"),
+    prepare: bool = typer.Option(False, "--prepare", help="冻结登记计划，使用 --module 或 --review 选择范围"),
+) -> None:
+    try:
+        root, initialized = discovery.locate(STATE.project)
+    except BioFlowError as exc:
+        _print_error(exc)
+        raise typer.Exit(exc.exit_code) from None
+
+    def action(session):
+        _require_choice(dry_run, prepare, message="--dry-run 和 --prepare 不能同时使用")
+        return discovery.scan(
+            root,
+            session,
+            modules=module,
+            with_runs=with_runs,
+            scripts=script,
+            prepare=prepare,
+            format=format,
+            review_path=review,
+            changes_only=changes,
+        )
+
+    _execute(
+        action,
+        print if format == "html" else rendering.render_scan,
+        needs_session=initialized,
+        read_only=not prepare or dry_run or changes or format == "html",
+    )
+
+
+@dependency_app.command("review", help="复核仪表盘导出的上游选择，创建新版本计划")
+def cmd_dependency_review(
+    path: Path = typer.Argument(..., help="仪表盘导出的 dependency.json"),
+    prepare: bool = typer.Option(False, "--prepare", help="冻结修正计划"),
+) -> None:
+    _execute(
+        lambda session: dependency_versions.review(session, path, prepare=prepare),
+        rendering.render_dependency_revision, read_only=not prepare,
+    )
+
+
+@dependency_app.command("history", help="按运行 ID 查看同一节点各版本的上游差异")
+def cmd_dependency_history(run_id: str = typer.Argument(...)) -> None:
+    _execute(
+        lambda session: dependency_versions.history(session, run_id),
+        rendering.render_dependency_history,
+        read_only=True,
+    )
+
+
+@dependency_app.command("revise", help="预览修正依赖的新版本，不覆盖原运行")
+def cmd_dependency_revise(
+    run_id: str = typer.Argument(...),
+    reason: str = typer.Option(..., "--reason", help="修正原因"),
+    add: list[str] | None = typer.Option(None, "--add", help="新增上游运行 ID，可重复"),
+    remove: list[str] | None = typer.Option(None, "--remove", help="移除上游运行 ID，可重复"),
+    from_version: int | None = typer.Option(
+        None, "--from-version", help="采用同节点指定版本的上游"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="只读预览（默认）"),
+    prepare: bool = typer.Option(False, "--prepare", help="冻结修正计划"),
+) -> None:
+    def action(session):
+        _require_choice(dry_run, prepare, message="--dry-run 和 --prepare 不能同时使用")
+        return dependency_versions.revise(
+            session,
+            run_id,
+            reason=reason,
+            add=add,
+            remove=remove,
+            from_version=from_version,
+            prepare=prepare,
+        )
+
+    _execute(action, rendering.render_dependency_revision, read_only=not prepare or dry_run)
+
+
+@app.command("health", help="只读检查依赖、文件、运行及文档，按严重程度排列")
+def cmd_health(
+    severity: str | None = typer.Option(None, "--severity", help="error、warning、info"),
+    offset: int = typer.Option(0, "--offset"),
+    limit: int = typer.Option(50, "--limit", help="每页 1 至 100 项"),
+) -> None:
+    _execute(
+        lambda session: overview.health_report(
+            session, severity=severity, offset=offset, limit=limit
+        ),
+        rendering.render_health,
+        read_only=True,
+    )
+
+
+@app.command("handoff", help="从检查点生成只读交接摘要，默认查看最近的检查点")
+def cmd_handoff(
+    session_key: str | None = typer.Option(None, "--session-key", help="选择指定会话的最近检查点"),
+    checkpoint: str | None = typer.Option(None, "--checkpoint", help="选择检查点 ID"),
+    limit: int = typer.Option(5, "--limit", help="每类最多 1 至 20 项"),
+) -> None:
+    _execute(
+        lambda session: handoff.brief(
+            session, session_key=session_key, checkpoint_id=checkpoint, limit=limit
+        ),
+        rendering.render_handoff,
+        read_only=True,
+    )
+
+
+@app.command("impact", help="评估文件变化对运行、模块和分支的潜在影响")
+def cmd_impact(
+    path: str | None = typer.Option(None, "--path", help="只追溯一个项目相对路径，可用移动前路径"),
+    module: list[str] | None = typer.Option(
+        None, "--module", "-m", help="限定变化文件范围，可重复"
+    ),
+) -> None:
+    _execute(
+        lambda s: overview.impact(s, path=path, modules=module),
+        rendering.render_impact,
+        read_only=True,
+    )
+
+
+@app.command("dashboard", help="项目总览、依赖版本、文档状态与文件影响")
+def cmd_dashboard(
+    format: str = typer.Option("text", "--format", help="text 或离线交互页 html"),
+) -> None:
+    _execute(
+        lambda s: overview.report(s, format),
+        print if format == "html" else rendering.render_dashboard,
+        read_only=True,
+    )
+
+
 @app.command("status", help="项目、模块、运行与文档状态")
 def cmd_status(
     module: str | None = typer.Option(None, "--module", "-m", help="只看一个模块"),
@@ -293,7 +481,7 @@ def cmd_status(
         module_id = _module_ref(session, module)["id"] if module else None
         return project_service.project_status(session, module_id=module_id)
 
-    _execute(action, rendering.render_status)
+    _execute(action, rendering.render_status, read_only=True)
 
 
 @config_app.command("show", help="显示合并后的项目规范及来源")
@@ -526,9 +714,9 @@ def cmd_run_invalidate(
     _invalidate_impl(run_id, reason, dry_run, prepare)
 
 
-@app.command("graph", help="展示依赖图（tree/json/dot）")
+@app.command("graph", help="展示依赖图（tree/json/dot/mermaid/html）")
 def cmd_graph(
-    format: str = typer.Option("tree", "--format", help="tree | json | dot"),
+    format: str = typer.Option("tree", "--format", help="tree | json | dot | mermaid | html"),
     module: str | None = typer.Option(None, "--module", "-m"),
     branch: str | None = typer.Option(None, "--branch"),
     run_id: str | None = typer.Option(None, "--run"),
@@ -539,7 +727,8 @@ def cmd_graph(
         branch_id = None
         if branch:
             branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"]
-        return nodes_service.graph_view(
+        view = graph_report.graph_html if format == "html" else nodes_service.graph_view
+        return view(
             session,
             module_id=module_id,
             branch_id=branch_id,
@@ -547,8 +736,8 @@ def cmd_graph(
             depth=depth,
         )
 
-    if format not in {"tree", "json", "dot", "mermaid"}:
-        raise UsageError("--format 只能是 tree/json/dot/mermaid")
+    if format not in {"tree", "json", "dot", "mermaid", "html"}:
+        raise UsageError("--format 只能是 tree/json/dot/mermaid/html")
 
     def dot(data: dict[str, Any]) -> None:
         console.print(nodes_service.to_dot(data), markup=False, highlight=False)
@@ -560,8 +749,9 @@ def cmd_graph(
         "tree": rendering.render_graph,
         "dot": dot,
         "mermaid": mermaid,
+        "html": print,
     }.get(format, dot)
-    _execute(action, renderer, raw_json=format == "json")
+    _execute(action, renderer, raw_json=format == "json", read_only=format == "html")
 
 
 # --------------------------------------------------------------------------- #
@@ -849,12 +1039,20 @@ def cmd_gc(
 # --------------------------------------------------------------------------- #
 @app.command("context", help="获取与任务相关的有效上下文（默认屏蔽失效/拒绝结论）")
 def cmd_context(
+    detail: str = typer.Option(
+        "full", "--detail", help="auto 按任务选择，task 精选，index 仅列候选，summary 省略参数，compact 精简，full 完整"
+    ),
     query: str | None = typer.Option(None, "--query", "-q"),
     module: str | None = typer.Option(None, "--module", "-m"),
     branch: str | None = typer.Option(None, "--branch"),
-    include_history: bool | None = typer.Option(None, "--include-history/--no-include-history", help="诊断模式：显示历史运行"),
+    include_history: bool | None = typer.Option(
+        None, "--include-history/--no-include-history", help="诊断模式：显示历史运行"
+    ),
     max_chars: int | None = typer.Option(None, "--max-chars"),
     top_k: int | None = typer.Option(None, "--top-k"),
+    cursor: str | None = typer.Option(None, "--cursor"),
+    since: str | None = typer.Option(None, "--since", help="start 获取首页快照，传上次标识或 checkpoint 比较变化"),
+    since_file: Path | None = typer.Option(None, "--since-file", help="与上次 --json 导出的首页快照逐项比较"),
     review_status: ReviewStatus | None = typer.Option(None, "--review-status"),
     session_key: str | None = typer.Option(None, "--session-key", help="按会话键查找检查点"),
 ) -> None:
@@ -865,17 +1063,21 @@ def cmd_context(
             branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"]
         return context_service.get_context(
             session,
+            detail=detail,
             query=query,
             module_id=module_id,
             branch_id=branch_id,
             include_history=include_history,
             max_chars=max_chars,
             top_k=top_k,
+            cursor=cursor,
+            since=since,
+            since_file=since_file,
             review_status=review_status,
             session_key=session_key,
         )
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=True)
 
 
 @checkpoint_app.command("save", help="保存临时会话检查点（不改正式进度）")
@@ -885,6 +1087,76 @@ def cmd_checkpoint_save(spec: str = typer.Option(..., "--spec")) -> None:
         return checkpoints_service.save_checkpoint(session, model)
 
     _execute(action, rendering.render_payload)
+
+
+@app.command("hook",help="从标准输入接收单个模型用量或外部作业事件")
+def cmd_hook(
+    session_key: str | None = typer.Option(None, "--session-key"),
+    stream: bool = typer.Option(False, "--stream", help="持续接收 JSONL，仅采集用量回执"),
+) -> None:
+    from ..services import hooks
+
+    consume = hooks.consume_stream if stream else hooks.consume
+    _execute(lambda session: consume(session, sys.stdin.buffer, session_key=session_key),
+             rendering.render_payload)
+
+
+@app.command("codex-hook", help="使用 Codex 原生命令 Hook 协议，按任务恢复记忆和登记用量")
+def cmd_codex_hook(
+    session_key: str = typer.Option(..., "--session-key"),
+    print_config: bool = typer.Option(False, "--print-config", help="只输出 hooks.json 片段"),
+) -> None:
+    from ..services import hooks
+
+    # Hook stdout must be the raw Codex response, even when --json is present.
+    try:
+        if print_config:
+            reply = hooks.codex_config(
+                STATE.project, Path(sys.argv[0]).absolute(), session_key=session_key
+            )
+        else:
+            reply = hooks.codex(STATE.project, sys.stdin.buffer, session_key=session_key)
+    except BioFlowError as exc:
+        typer.echo(exc.message, err=True)
+        raise typer.Exit(exc.exit_code) from None
+    print(json.dumps(reply, ensure_ascii=False))
+
+
+@app.command("tokens", help="按模型回执统计 Token 用量")
+def cmd_tokens(
+    file: Path | None = typer.Option(None, "--file", help="显式指定 JSON 或 JSONL 用量文件"),
+    session_key: str | None = typer.Option(None, "--session-key", help="汇总该会话的检查点用量"),
+) -> None:
+    from ..services import token_usage
+
+    _execute(
+        lambda session: token_usage.report(session, file=file, session_key=session_key),
+        rendering.render_payload, needs_session=file is None and session_key is not None, read_only=True,
+    )
+
+
+@checkpoint_app.command("memory", help="压缩最近同一任务的检查点，复核当前引用")
+def cmd_checkpoint_memory(
+    session_key: str = typer.Option(..., "--session-key"),
+    module: str | None = typer.Option(None, "--module", "-m"),
+    branch: str | None = typer.Option(None, "--branch"),
+    compare_session: str | None = typer.Option(None,"--compare-session"),
+    max_chars: int | None = typer.Option(None, "--max-chars"),
+    since: str | None = typer.Option(None, "--since"),
+    since_file: Path | None = typer.Option(None,"--since-file",help="与先前导出的任务记忆快照比较"),
+) -> None:
+    def action(session: Session):
+        module_id = _module_ref(session, module)["id"] if module else None
+        branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"] if branch else None
+        result = checkpoints_service.resume_session(
+            session, session_key=session_key, module_id=module_id, branch_id=branch_id,
+            detail="memory", max_chars=max_chars, since=since, compare_session=compare_session, since_file=since_file,
+        )
+        if result is None:
+            raise UsageError("没有找到检查点")
+        return result
+
+    _execute(action, rendering.render_payload, read_only=True)
 
 
 @checkpoint_app.command("show", help="读取检查点并重查其引用是否仍有效")
@@ -919,6 +1191,7 @@ def cmd_progress_preview(
     module: str | None = typer.Option(None, "--module", "-m", help="目标模块（使用 --spec 时可省略）"),
     summary: str | None = typer.Option(None, "--summary", help="速览行内容"),
     line: list[str] = typer.Option([], "--line", help="模块记录中的一行，可重复"),
+    append: bool = typer.Option(False, "--append", help="保留原有记录并在模块末尾追加"),
     spec: str | None = typer.Option(None, "--spec", help="progress spec JSON"),
     prepare: bool = typer.Option(False, "--prepare", help="生成可应用计划"),
 ) -> None:
@@ -928,12 +1201,14 @@ def cmd_progress_preview(
     def action(session: Session):
         if spec:
             model = _load_model(ProgressUpdateSpec, spec)
+            model.append = model.append or append
             model.module_id = _module_ref(session, model.module_id)["id"]
         else:
             model = ProgressUpdateSpec(
                 module_id=_module_ref(session, module)["id"],
                 summary_line=summary,
                 section_lines=line,
+                append=append,
             )
         if prepare:
             return progress_service.prepare_progress_update(session, model)
@@ -941,14 +1216,14 @@ def cmd_progress_preview(
         preview.pop("new_text", None)
         return preview
 
-    _execute(action, lambda data: _render_progress(data))
+    _execute(action, _render_progress, read_only=not prepare)
 
 
 @progress_app.command("inspect", help="只读检查正式进度文档结构与可配置标题")
 def cmd_progress_inspect() -> None:
     _execute(
         lambda session: progress_service.inspect_progress(session),
-        rendering.render_payload,
+        rendering.render_payload, read_only=True,
     )
 
 
@@ -990,20 +1265,26 @@ def cmd_params_list(
         module_id = _module_ref(session, module)["id"] if module else None
         return parameters_service.list_parameters(session, run_id=run, module_id=module_id)
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=True)
+
+
+@params_app.command("inspect", help="只读核对参数模板、模块标题层级和重复项")
+def cmd_params_inspect() -> None:
+    _execute(progress_service.inspect_parameters, rendering.render_payload, read_only=True)
 
 
 @params_app.command("preview", help="按模块预览正式参数正文变更，需已有文档和参考模板")
 def cmd_params_preview(
     module: str = typer.Option(..., "--module", "-m"),
-    section: str = typer.Option(..., "--section", help="该模块完整正文，不含模块标题"),
+    section: str = typer.Option(..., "--section", help="模块正文或追加内容，不含模块标题"),
+    append: bool = typer.Option(False, "--append", help="保留原有参数，在末尾追加变更记录"),
     prepare: bool = typer.Option(False, "--prepare", help="生成待审计划，使用 plan apply 应用"),
 ) -> None:
     def action(session: Session):
         mid = _module_ref(session, module)["id"]
-        return progress_service.preview_parameters(session, mid, section, prepare=prepare)
+        return progress_service.preview_parameters(session, mid, section, prepare=prepare, append=append)
 
-    _execute(action, _render_progress)
+    _execute(action, _render_progress, read_only=not prepare)
 
 
 @params_app.command("record", help="记录参数变化（默认未确认）")
@@ -1034,12 +1315,12 @@ def cmd_validate(
             session, module_id=module_id, run_id=run, deep=deep
         )
 
-    _execute(action, rendering.render_validation)
+    _execute(action, rendering.render_validation, read_only=True)
 
 
 @app.command("doctor", help="数据库、路径、计划与文件操作一致性诊断")
 def cmd_doctor() -> None:
-    _execute(lambda session: doctor_service.run_doctor(session), rendering.render_doctor)
+    _execute(lambda session: doctor_service.run_doctor(session), rendering.render_doctor, read_only=True)
 
 
 @app.command("recover", help="扫描并修补归档中断等可证明一致的状态（默认只扫描）")
@@ -1066,6 +1347,16 @@ def cmd_backup(
     )
 
 
+@index_app.command("warm", help="建立跨进程查询缓存，不改变项目修订号")
+def cmd_index_warm(
+    clear: bool = typer.Option(False, "--clear", help="仅清除查询缓存"),
+    incremental: bool = typer.Option(False, "--incremental", help="仅更新缺失或过期项"),
+) -> None:
+    from ..services import warm_cache
+
+    _execute(lambda session: warm_cache.warm(session, clear=clear, incremental=incremental), rendering.render_payload)
+
+
 @index_app.command("rebuild", help="重建项目检索索引（不改变科研状态与 revision）")
 def cmd_index_rebuild() -> None:
     _execute(lambda session: index_service.rebuild(session), rendering.render_payload)
@@ -1073,7 +1364,7 @@ def cmd_index_rebuild() -> None:
 
 @index_app.command("stats", help="查看索引文档数、分词器与是否过期")
 def cmd_index_stats() -> None:
-    _execute(lambda session: index_service.stats(session), rendering.render_payload)
+    _execute(lambda session: index_service.stats(session), rendering.render_payload, read_only=True)
 
 
 @env_app.command("collect", help="用固定探针观测环境并保存为未确认证据")
@@ -1114,7 +1405,13 @@ def cmd_env_list(
 
 
 @app.command("mcp", help="启动本地 stdio MCP 服务（需显式 --project）")
-def cmd_mcp(agent: bool = typer.Option(False, "--agent", help="仅提供外部作业交接的四个工具")) -> None:
+def cmd_mcp(
+    agent: bool = typer.Option(False, "--agent", help="仅提供外部作业交接的四个工具"),
+    lean: bool = typer.Option(False,"--lean", help="仅传紧凑 JSON 文本，省去重复响应"),
+    context_only: bool = typer.Option(False, "--context-only", help="仅提供五个只读上下文工具"),
+) -> None:
+    if agent and context_only:
+        raise UsageError("--agent 与 --context-only 不能同时使用")
     if not STATE.project:
         raise UsageError(
             "MCP 启动必须显式指定 --project 绝对路径",
@@ -1122,7 +1419,7 @@ def cmd_mcp(agent: bool = typer.Option(False, "--agent", help="仅提供外部�
         )
     from ..mcp.server import run_stdio
 
-    run_stdio(Path(STATE.project).expanduser().resolve(), agent=agent)
+    run_stdio(Path(STATE.project).expanduser().resolve(), agent=agent, context_only=context_only, lean=lean)
 
 
 def _guard_callback(fn):

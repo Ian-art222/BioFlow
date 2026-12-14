@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from .. import __version__
 from ..core.errors import BioFlowError, ConflictError, SafetyError
+from ..core.ids import canonical_json
 from ..core.paths import resolve_project_path
 from ..runtime import CONFIG_FILE, STATE_DB, STATE_DIR, Session, find_project_root
 from .project import LEGACY_RULES_FILE, RULES_FILE, init_project, preview_init, rules_filename
@@ -42,6 +44,7 @@ def _assets() -> dict[str, bytes]:
         "*.py",
         "storage/migrations/*.sql",
         "templates/*.md",
+        "templates/*.html",
         "templates/*.txt",
         "templates/*.yaml",
         "templates/profiles/*.yaml",
@@ -51,6 +54,20 @@ def _assets() -> dict[str, bytes]:
     for folder in ("cli", "core", "mcp", "services", "storage", "storage/migrations", "templates"):
         for path in (package / folder).glob("*.py"):
             files[f"BioFlow/bioflow/{folder}/{path.name}"] = path.read_bytes()
+    return files
+
+
+MANIFEST = "BioFlow/MANIFEST.json"
+
+
+def workspace_assets() -> dict[str, bytes]:
+    files = _assets()
+    inventory = {
+        rel: sha256(content).hexdigest()
+        for rel, content in files.items()
+        if rel.startswith("BioFlow/")
+    }
+    files[MANIFEST] = canonical_json(inventory).encode()
     return files
 
 
@@ -70,7 +87,7 @@ def init_workspace(root: Path, *, dry_run: bool = False, **options: Any) -> dict
         raise ConflictError("目标已有未完成的 BioFlow 状态目录，请先核对项目")
     preview = preview_init(root) if not initialized else {"actions": [], "conflicts": []}
     try:
-        files = _assets()
+        files = workspace_assets()
     except OSError as exc:
         raise BioFlowError(
             "BioFlow 安装缺少模板或技能文件，请使用完整安装", details={"file": exc.filename}

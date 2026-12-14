@@ -62,10 +62,14 @@ class WriteTx:
 
 
 class Database:
-    def __init__(self, path: Path, *, lock: ProjectLock | None = None) -> None:
+    def __init__(
+        self, path: Path, *, lock: ProjectLock | None = None, read_only: bool = False
+    ) -> None:
+        self.read_only = read_only
         self.path = path
         self.lock = lock
         self._conn: sqlite3.Connection | None = None
+        self._identity: tuple[int, int] | None = None
 
     # ------------------------------------------------------------------ #
     @property
@@ -74,15 +78,27 @@ class Database:
             self._conn = self._open()
         return self._conn
 
-    def _open(self) -> sqlite3.Connection:
-        if not self.path.exists():
-            raise StorageError(
-                "状态数据库不存在，请先执行 bioflow init",
-                details={"path": str(self.path)},
-            )
+    def _verify_file(self) -> None:
         try:
+            info = self.path.stat()
+        except OSError as exc:
+            raise StorageError(
+                "状态数据库不存在或暂不可用，请检查挂载状态",
+                details={"path": str(self.path), "errno": exc.errno},
+            ) from exc
+        identity = (info.st_dev, info.st_ino)
+        if self._identity is not None and self._identity != identity:
+            raise StorageError("状态数据库文件已变化，请重新打开项目")
+        self._identity = identity
+
+    def _open(self) -> sqlite3.Connection:
+        self._verify_file()
+        try:
+            # Existing workspaces must not silently create an empty DB after
+            # a missing mount or rename between stat() and sqlite3_open().
             conn = sqlite3.connect(
-                str(self.path),
+                self.path.absolute().as_uri() + ("?mode=ro" if self.read_only else "?mode=rw"),
+                uri=True,
                 timeout=10.0,
                 isolation_level=None,  # explicit BEGIN/COMMIT
                 check_same_thread=False,
@@ -90,16 +106,23 @@ class Database:
         except sqlite3.Error as exc:
             raise StorageError("无法打开状态数据库", details={"error": str(exc)}) from exc
         try:
+            self._verify_file()
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA busy_timeout = 5000")
-            self._configure_journal(conn)
+            if not self.read_only:
+                self._configure_journal(conn)
             self._check_version(conn)
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version < SCHEMA_VERSION:
+            if not self.read_only and version < SCHEMA_VERSION:
                 # forward-only migration; a project created by an older BioFlow
                 # is upgraded in place so read commands keep working.
                 self._apply_migrations(conn)
+        except sqlite3.Error as exc:
+            conn.close()
+            raise StorageError(
+                "读取状态库配置失败，请核对存储连接", details={"error": str(exc)}
+            ) from exc
         except BaseException:
             conn.close()  # never leak a handle when post-open checks fail
             raise
@@ -146,6 +169,7 @@ class Database:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             db._conn = conn
+            db._verify_file()
             db._apply_migrations(conn)
             conn.execute(
                 "INSERT INTO project_meta(project_id, schema_version, revision, name, created_at)"
@@ -153,6 +177,9 @@ class Database:
                 (project_id, SCHEMA_VERSION, 1, name, now_iso()),
             )
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except StorageError:
+            db.close()
+            raise
         except sqlite3.Error as exc:
             db.close()
             raise StorageError("初始化状态数据库失败", details={"error": str(exc)}) from exc
@@ -196,8 +223,12 @@ class Database:
         project state (issuing/consuming an authorisation token), so that
         confirming a plan cannot invalidate the plan it authorises.
         """
+        if self.read_only:
+            raise StorageError("只读会话无法写入状态库")
+        self._verify_file()
         with self._maybe_lock():
             conn = self.connection
+            committing = False
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute("SELECT revision FROM project_meta").fetchone()
@@ -211,12 +242,29 @@ class Database:
                         "UPDATE project_meta SET revision = ?, schema_version = ?",
                         (revision, SCHEMA_VERSION),
                     )
+                if self.lock is not None:
+                    self.lock.verify_identity()
+                self._verify_file()
+                committing = True
                 conn.execute("COMMIT")
-            except BaseException:
+            except BaseException as exc:
                 try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:  # pragma: no cover
-                    pass
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    self.close()
+                if isinstance(exc, sqlite3.OperationalError):
+                    # A missing COMMIT acknowledgement cannot tell us whether
+                    # a write reached the server. Never replay the transaction.
+                    self.close()
+                    raise StorageError(
+                        "提交结果未知，请核对事件和修订号" if committing else "状态库事务未提交",
+                        details={
+                            "outcome": "unknown" if committing else "not_committed",
+                            "sqlite_error": getattr(exc, "sqlite_errorname", None),
+                        },
+                        recovery_hint="先检查挂载并重新打开工作区，核对状态后再决定是否重试",
+                    ) from exc
                 raise
 
     @contextmanager
@@ -231,6 +279,25 @@ class Database:
             self.lock.release()
 
     # ------------------------------------------------------------------ #
+    def context_stamp(self) -> tuple | None:
+        """Identify the physical SQLite generation, including non-revision index writes."""
+        if self.connection.in_transaction:
+            return None
+        try:
+            parts = []
+            for suffix in ("", "-wal", "-journal"):
+                try:
+                    stat = Path(str(self.path) + suffix).stat()
+                except FileNotFoundError:
+                    if not suffix:
+                        return None
+                    parts.append(None)
+                else:
+                    parts.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+            return tuple(parts)
+        except OSError:
+            return None
+
     def revision(self) -> int:
         row = self.connection.execute("SELECT revision FROM project_meta").fetchone()
         return int(row["revision"]) if row else 0

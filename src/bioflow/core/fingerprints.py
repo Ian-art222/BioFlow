@@ -9,6 +9,7 @@ a destructive file operation.
 from __future__ import annotations
 
 import hashlib
+import stat as stat_mode
 from pathlib import Path
 from typing import Any
 
@@ -50,9 +51,12 @@ def fingerprint_matches(
     """True when the file on disk still matches the registered fingerprint."""
     if not fingerprint:
         return False
-    if not path.exists() or not path.is_file():
+    try:
+        stat = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    stat = path.stat()
+    if not stat_mode.S_ISREG(stat.st_mode):
+        return False
     if fingerprint.get("size") != stat.st_size:
         return False
     if fingerprint.get("mtime_ns") != stat.st_mtime_ns:

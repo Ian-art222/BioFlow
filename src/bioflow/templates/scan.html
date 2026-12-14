@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BioFlow · 登记审核</title>
+<style>
+:root{--ink:#192f36;--muted:#526970;--line:#dce4e6;--accent:#00695d;--wash:#e5f4ef;--paper:#f4f8f8;--red:#ae3935;--ochre:#805607}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#a3b8bd transparent}
+body{margin:0;color:var(--ink);font:14px/1.55 system-ui,"Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;display:grid;height:100vh;height:100dvh;grid-template-rows:auto minmax(0,1fr) auto;overflow-wrap:anywhere}
+header,footer,.flex,nav,.brand,label,.flow,.choice{display:flex;align-items:center;gap:10px}
+header,footer{padding:15px 26px;justify-content:space-between}
+header{border-bottom:1px solid var(--line)}
+.brand{font-size:19px;font-weight:720;letter-spacing:-.5px;gap:8px}
+.brand svg{color:var(--accent);width:30px;height:30px}
+#project{border-left:1px solid var(--line);padding-left:16px;margin-left:6px;font-weight:600}
+main{display:grid;grid-template-columns:clamp(285px,26vw,395px) minmax(0,1fr);min-height:0}
+aside,section{overflow:auto;min-width:0}
+aside{background:var(--paper);border-right:1px solid var(--line);padding:20px}
+section{padding:24px clamp(18px,3vw,50px)}
+h1,h2,p{margin:0}
+h1{font-size:23px;letter-spacing:-.02em;margin-bottom:4px}
+h2,summary{font-size:16px;font-weight:650}
+summary{cursor:pointer}
+p,small,.muted{color:var(--muted)}
+small{font-size:13px}
+button,input,select{font:inherit;color:inherit;border:1px solid #b6c9cd;border-radius:7px;background:white;min-width:0;padding:8px 12px;caret-color:var(--accent)}
+button,select,label,input[type=checkbox]{cursor:pointer}
+input[type=checkbox]{accent-color:var(--accent);width:17px;height:17px;flex:none;margin:0}
+button:hover,select:hover{background:var(--paper);border-color:#799498}
+button:disabled,select:disabled{opacity:.53;cursor:default}
+:focus-visible{outline:3px solid #347aca;outline-offset:2px}
+::selection{background:#bde9db}
+::placeholder{color:#597078}
+#save{background:var(--accent);border-color:var(--accent);color:white;font-weight:650;padding:10px 20px}
+#save:hover:enabled{background:#004b43}
+#scopeTools{margin:14px 0;justify-content:space-between}
+.link{border:0;background:transparent;color:var(--accent);padding:5px}
+.group{padding:11px 0;border-top:1px solid var(--line)}
+.group>label{font-weight:650}
+.group small{margin-left:auto;font-weight:400;white-space:nowrap}
+.sub{padding:7px 0 0 27px;font-size:13px}
+.sub label{padding:4px 0}
+.sub .muted{padding:4px 0}
+nav{gap:22px;border-bottom:1px solid var(--line);margin:15px 0}
+nav button{padding:11px 1px;border:none;border-radius:0;background:transparent;color:var(--muted);border-bottom:3px solid transparent}
+nav button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:700}
+#find{width:min(100%,330px)}
+#tools{justify-content:space-between;flex-wrap:wrap}
+#manual{padding:14px;background:var(--paper);margin-top:14px;flex-wrap:wrap}
+#manual label{flex:1;min-width:150px}
+select{flex:1;width:100%}
+#list{margin:16px 0}
+.entry{padding:15px 12px;border-bottom:1px solid var(--line)}
+.entry:hover{background:var(--paper)}
+.flow{display:grid;flex:1;grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr);gap:14px;font-weight:600}
+.flow svg{width:22px;height:22px;color:var(--accent)}
+.entry p{margin:4px 0 0 27px;font-size:13px}
+.headrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:50px;padding:8px 12px 8px 39px;background:var(--paper);color:var(--muted);font-size:13px}
+.entry:has(input:not(:checked)) .flow{font-weight:400;color:var(--muted)}
+.empty{text-align:center;padding:46px 10px;color:var(--muted);background:var(--paper)}
+.warn{color:var(--ochre)}
+#notice{color:var(--red)}
+footer{border-top:1px solid var(--line);background:white;gap:15px}
+footer .flex{flex-shrink:0}
+#summary{font-weight:650}
+#instructions{display:block;margin-top:3px}
+code{font-size:13px}
+[hidden]{display:none!important}
+@media(max-width:760px){
+body{height:auto;display:block}
+header,footer,section,aside{padding:14px 16px}
+main{display:block}
+header>small{display:none}
+aside{border:0;border-bottom:1px solid var(--line)}
+#tree{max-height:42vh;overflow:auto}
+footer{position:sticky;bottom:0;flex-wrap:wrap;gap:8px}
+footer .flex{width:100%;justify-content:space-between}
+#instructions{font-size:12px}
+#manual{align-items:stretch;flex-direction:column}
+nav{gap:16px}
+#find{flex:1;width:auto}
+#tools{flex-wrap:nowrap}
+.flow{font-size:13px;gap:6px}
+.entry{padding:12px 0}
+.headrow{padding-left:27px;gap:34px}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="flex"><div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M6 7v18m0-9h5c7 0 5-9 12-9m-12 9c7 0 5 9 12 9"/><g fill="white"><circle cx="6" cy="7" r="3.5"/><circle cx="6" cy="25" r="3.5"/><circle cx="26" cy="7" r="3.5"/><circle cx="26" cy="25" r="3.5"/></g></svg>BioFlow</div><span id="project"></span></div>
+<small>离线审核 · 项目文件保持原样</small>
+</header>
+<main>
+<aside>
+<details id="range" open><summary>模块与脚本</summary>
+<div id="scopeTools" class="flex"><label><input id="all" type="checkbox">全选</label><button id="only" class="link">仅选模块</button></div>
+<div id="tree"></div>
+</details>
+</aside>
+<section>
+<h1>核对历史登记</h1>
+<p id="intro">勾选要登记的脚本和文件，核对上游与下游。所有新运行均标为未验证。</p>
+<nav aria-label="审核内容">
+<button id="edges" aria-pressed="true">依赖</button><button id="files" aria-pressed="false">文件</button><button id="issues" aria-pressed="false">待核对</button>
+</nav>
+<div class="flex" id="tools"><input type="search" id="find" placeholder="搜索脚本或文件路径" aria-label="搜索脚本或文件路径">
+<button id="toggle" aria-expanded="false" aria-controls="manual">补充依赖</button></div>
+<div id="manual" class="flex" hidden>
+<label>上游<select id="from"></select></label><label>下游<select id="to"></select></label>
+<button id="add">添加</button>
+</div>
+<div id="list"></div>
+<button id="more" hidden>查看更多</button>
+</section>
+</main>
+<footer>
+<div><div id="summary" aria-live="polite"></div><div id="notice" role="alert"></div>
+<small id="instructions">保存后在项目根目录预览 <code>bioflow scan --review review.json</code></small></div>
+<div class="flex"><button id="reset">重置选择</button><button id="save">导出审核清单</button></div>
+</footer>
+<script id="snapshot" type="application/json">__SCAN__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("snapshot").textContent), actions=data.actions;
+const names={dynamic:"动态路径",unsafe:"范围外路径",ambiguous:"路径不唯一",missing_or_excluded:"缺失或已排除",cycle:"依赖成环",multiple_writers:"多个脚本写入",node_exists:"同名节点已登记",registered_artifact:"文件已登记",unsupported_source:"无法解析",too_large:"超过大小限制"};
+const modules=new Set(), scripts=new Set(), omitted=new Set(), ignored=new Set(), manual=[];
+const runs=new Map(actions.runs.map(r=>[r.script,r]));
+const byModule=new Map(data.modules.map(m=>[m.path,[]]));
+const issues=data.conflicts.map(c=>[names[c.reason],c.path,...(c.scripts||[c.producer,c.consumer]).filter(Boolean)]);
+for(const s of data.scripts){
+  const group=byModule.get(s.path.split("/")[0]);
+  if(group) group.push(s);
+  if(s.skipped) issues.push([names[s.skipped],s.path]);
+  for(const u of s.unresolved) issues.push([names[u.reason],s.path,"L"+u.line]);
+}
+let removedInputs=new Set(),tab="edges", limit=100, visibleFiles=[], visibleEdges=[], selectedEdges=[], selectedFiles=[];
+function el(tag,text,cls){
+  const n=document.createElement(tag);
+  if(text!=null)n.textContent=text;
+  if(cls)n.className=cls;
+  return n;
+}
+function check(on,change,title){
+  const n=el("input");n.type="checkbox";n.checked=on;
+  if(title)n.setAttribute("aria-label",title);
+  n.onchange=()=>change(n.checked);
+  return n;
+}
+function setItem(set,key,on){if(on)set.add(key);else set.delete(key)}
+function tree(){
+  const focus=document.activeElement?.dataset?.scope;
+  $("tree").replaceChildren();
+  for(const m of data.modules){
+    const row=el("div",null,"group"), label=el("label"), sub=el("div",null,"sub");
+    const box=check(modules.has(m.path),on=>{
+      setItem(modules,m.path,on);
+      for(const s of byModule.get(m.path))if(runs.has(s.path))setItem(scripts,s.path,on);
+      update(true);
+    });
+    box.dataset.scope=m.path;
+    label.append(box,el("span",m.path),el("small",m.registered?"已登记":"新增"));
+    row.append(label,sub);
+    for(const s of byModule.get(m.path)){
+      if(!runs.has(s.path)){
+        sub.append(el("div",s.path.slice(m.path.length+1)+" · "+(s.registered?"已登记":names[s.skipped]||"已排除"),"muted"));
+        continue;
+      }
+      const line=el("label"), choice=check(scripts.has(s.path),on=>{
+        setItem(scripts,s.path,on);
+        if(on)modules.add(m.path);
+        update(true);
+      });
+      choice.dataset.scope=s.path;
+      line.append(choice,el("span",s.path.slice(m.path.length+1)));
+      sub.append(line);
+    }
+    $("tree").append(row);
+  }
+  if(!data.modules.length)$("tree").append(el("p","没有可审核的一级目录。"));
+  if(focus)Array.from($("tree").querySelectorAll("input")).find(n=>n.dataset.scope===focus)?.focus({preventScroll:true});
+  $("all").checked=modules.size===data.modules.length&&scripts.size===runs.size&&modules.size>0;
+  $("all").indeterminate=!$("all").checked&&modules.size>0;
+  for(const id of ["from","to"]){
+    const sel=$(id), old=sel.value;
+    sel.replaceChildren(...Array.from(scripts,s=>new Option(s,s)));
+    if(scripts.has(old))sel.value=old;
+  }
+  if($("from").value===$("to").value&&scripts.size>1)$("to").selectedIndex=1;
+}
+function cyclic(links){
+  const targets=new Map(),degree=new Map();
+  scripts.forEach(s=>{targets.set(s,[]);degree.set(s,0)});
+  for(const e of links){targets.get(e.producer).push(e.consumer);degree.set(e.consumer,degree.get(e.consumer)+1)}
+  const ready=Array.from(scripts).filter(s=>!degree.get(s));
+  let count=0;
+  while(ready.length){
+    const s=ready.pop();count++;
+    for(const child of targets.get(s)){
+      degree.set(child,degree.get(child)-1);
+      if(!degree.get(child))ready.push(child);
+    }
+  }
+  return count!==scripts.size;
+}
+function update(scope=false,redraw=true){
+  if(scope)tree();
+  const included=e=>scripts.has(e.producer)&&scripts.has(e.consumer);
+  visibleEdges=[...manual,...actions.dependencies].filter(included);
+  selectedEdges=visibleEdges.filter(e=>!ignored.has(e)&&!omitted.has(e.path));
+  removedInputs=new Set(visibleEdges.filter(e=>ignored.has(e)&&e.path!==null).map(e=>JSON.stringify([e.consumer,e.path])));
+  visibleFiles=actions.files.filter(f=>!runs.has(f.path)&&f.refs.some(r=>scripts.has(r.script)));
+  selectedFiles=visibleFiles.filter(f=>!omitted.has(f.path)&&f.refs.some(r=>scripts.has(r.script)&&!removedInputs.has(JSON.stringify([r.script,f.path]))));
+  for(const [id,name,num] of [["edges","依赖",selectedEdges.length],["files","文件",selectedFiles.length],["issues","待核对",issues.length]]){
+    $(id).textContent=name+" "+num;$(id).setAttribute("aria-pressed",String(tab===id));
+  }
+  $("toggle").hidden=tab!=="edges";$("toggle").disabled=scripts.size<2;
+  $("manual").hidden=tab!=="edges"||scripts.size<2||$("toggle").getAttribute("aria-expanded")!=="true";
+  const added=actions.modules.filter(m=>modules.has(m)).length;
+  $("summary").textContent="新增 "+added+" 个模块 · "+scripts.size+" 条运行 · "+selectedFiles.length+" 个数据文件 · "+selectedEdges.length+" 条依赖";
+  const manualPairs=new Set(selectedEdges.filter(e=>e.path===null).map(e=>JSON.stringify([e.producer,e.consumer])));
+  const duplicate=selectedEdges.some(e=>e.path!==null&&manualPairs.has(JSON.stringify([e.producer,e.consumer])));
+  const error=duplicate?"同一方向存在人工和文件依赖，请保留一种。":!data.initialized?"请先初始化项目并重新导出审核页。":cyclic(selectedEdges)?"依赖形成循环，请取消环中的一条关系。":!added&&!scripts.size?"请至少选择一个新模块或脚本。":"";
+  $("notice").textContent=error;
+  $("save").disabled=!!error;
+  if(redraw)render();
+}
+function render(){
+  const list=$("list"), query=$("find").value.toLowerCase();
+  const rows=(tab==="edges"?visibleEdges:tab==="files"?visibleFiles:issues).filter(item=>!query||JSON.stringify(item).toLowerCase().includes(query));
+  list.replaceChildren();
+  if(!rows.length)list.append(el("div",query?"没有匹配项，试试其他路径。":tab==="issues"?"没有待核对的线索。":tab==="edges"?"暂无依赖。选中两个脚本后可手动补充。":"所选脚本没有可登记的数据文件。","empty"));
+  else if(tab==="edges"){
+    const header=el("div",null,"headrow");header.append(el("span","上游脚本"),el("span","下游脚本"));list.append(header);
+  }
+  for(const row of rows.slice(0,limit)){
+    const entry=el("div",null,"entry"), label=el("label");
+    if(tab==="edges"){
+      const flow=el("div",null,"flow"), svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+      svg.setAttribute("viewBox","0 0 22 22");svg.setAttribute("aria-hidden","true");
+      const line=document.createElementNS(svg.namespaceURI,"path");
+      line.setAttribute("d","M2 11h17m-6-6 6 6-6 6");line.setAttribute("stroke","currentColor");line.setAttribute("stroke-width","1.7");line.setAttribute("fill","none");svg.append(line);
+      flow.append(el("span",row.producer),svg,el("span",row.consumer));
+      const box=check(!ignored.has(row)&&!omitted.has(row.path),on=>{setItem(ignored,row,!on);update(false,false)});
+      box.disabled=omitted.has(row.path);
+      label.append(box,flow);
+      entry.append(label,el("p",row.path===null?"人工补充 · 未关联文件":row.path+" · 输出 L"+row.output_line+" · 输入 L"+row.input_line+(box.disabled?" · 文件已取消":"")));
+    }else if(tab==="files"){
+      label.append(check(!omitted.has(row.path),on=>{setItem(omitted,row.path,!on);update(false,false)}),el("strong",row.path));
+      entry.append(label);
+      for(const r of row.refs)if(scripts.has(r.script)){
+        const skipped=r.role==="input"&&removedInputs.has(JSON.stringify([r.script,row.path]));
+        entry.append(el("p",(skipped?"已取消输入":r.role==="output"?"输出":"输入")+" · "+r.script,skipped?"warn":""));
+      }
+    }else{
+      entry.append(el("strong",row[0],"warn"),el("div",row.slice(1).join(" · ")));
+    }
+    list.append(entry);
+  }
+  $("more").hidden=limit>=rows.length;
+}
+function selectAll(on,withRuns){
+  modules.clear();scripts.clear();
+  if(on)data.modules.forEach(m=>modules.add(m.path));
+  if(withRuns)runs.forEach(r=>scripts.add(r.script));
+  update(true);
+}
+$("toggle").onclick=()=>{$("toggle").setAttribute("aria-expanded",String($("manual").hidden));update()};
+$("add").onclick=()=>{
+  const producer=$("from").value,consumer=$("to").value;
+  if(producer===consumer){$("notice").textContent="请选择两个不同的脚本。";return}
+  if(selectedEdges.some(e=>e.producer===producer&&e.consumer===consumer)){$("notice").textContent="该方向已有依赖。";return}
+  const previous=manual.find(e=>e.producer===producer&&e.consumer===consumer);
+  if(previous)ignored.delete(previous);
+  else manual.unshift({producer,consumer,path:null});
+  $("find").value="";limit=100;update();
+};
+$("all").onchange=()=>selectAll($("all").checked,$("all").checked);
+$("only").onclick=()=>selectAll(true,false);
+$("reset").onclick=()=>{manual.length=0;ignored.clear();omitted.clear();$("find").value="";selectAll(true,true)};
+$("more").onclick=()=>{limit+=100;render()};
+$("find").oninput=()=>{limit=100;render()};
+for(const id of ["edges","files","issues"])$(id).onclick=()=>{tab=id;limit=100;$("find").value="";update()};
+$("save").onclick=()=>{
+  const review={version:1,snapshot:data.snapshot,scope:data.scope,modules:[...modules],scripts:[...scripts],
+    files:selectedFiles.map(f=>f.path),dependencies:selectedEdges.map(({producer,consumer,path})=>({producer,consumer,path}))};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(review,null,2)],{type:"application/json"}));
+  const a=el("a");a.href=url;a.download="review.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);
+  $("instructions").textContent="已请求下载。核对后运行 bioflow scan --review review.json --prepare";
+};
+$("project").textContent=data.project;
+if(matchMedia("(max-width:760px)").matches)$("range").open=false;
+selectAll(true,true);
+</script>
+</body>
+</html>

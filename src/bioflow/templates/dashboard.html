@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BioFlow · 项目仪表盘</title>
+<style>
+:root{--ink:#192f36;--muted:#526970;--line:#dce4e6;--accent:#00695d;--wash:#e5f4ef;--paper:#f4f8f8;--red:#a43731;--ochre:#865b0a}
+*{box-sizing:border-box;scrollbar-color:#adc2c5 transparent;scrollbar-width:thin}
+body{margin:0;color:var(--ink);font:14px/1.55 system-ui,"Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input,select{font:inherit;color:inherit;min-width:0;background:white;border:1px solid #bfced1;border-radius:7px;padding:8px 12px;caret-color:var(--accent)}
+button,select{cursor:pointer}
+button:hover,select:hover{background:var(--paper);border-color:#809fa2}
+:focus-visible{outline:3px solid #347aca;outline-offset:2px}
+::selection{background:#bde9db}
+::placeholder{color:#587076}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin:0}
+h1,h2{font-size:18px;letter-spacing:-.02em}
+h3{font-size:14px;margin:21px 0 7px}
+small,.muted{color:var(--muted);font-size:13px}
+.fail{color:var(--red)}.warn{color:var(--ochre)}.ok{color:var(--accent)}
+header,.brand,.pair,.tools,nav,.stats,.legend{display:flex;align-items:center;gap:12px}
+header{padding:14px 26px;border-bottom:1px solid var(--line)}
+.brand{font-weight:720;font-size:19px;gap:7px;letter-spacing:-.5px}
+.brand svg{width:30px;height:30px;color:var(--accent)}
+h1{padding-left:16px;border-left:1px solid var(--line)}
+#revision{margin-left:auto;flex-shrink:0}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,32vw,520px);height:calc(100dvh - 60px)}
+section,aside{min-width:0;overflow:auto;padding:24px clamp(20px,2.5vw,48px)}
+aside{background:var(--paper);border-left:1px solid var(--line);padding:24px}
+.stats{justify-content:space-between;flex-wrap:wrap;gap:5px}
+.stats b{font-weight:680;font-size:17px}
+#bar{display:flex;height:8px;overflow:hidden;border-radius:3px;margin:14px 0 9px;background:var(--line)}
+.legend{gap:20px;flex-wrap:wrap;font-size:13px}
+.key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+#facts{margin-top:8px}
+nav{border-bottom:1px solid var(--line);margin:14px 0 15px;gap:24px;flex-wrap:wrap}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 0;color:var(--muted);background:none}
+nav button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:700}
+.tools{flex-wrap:wrap;margin-bottom:12px}
+#search{flex:1;min-width:160px}
+#filter{max-width:100%}
+.row,.head{display:grid;grid-template-columns:minmax(0,1fr) 98px 88px;align-items:center;gap:12px;text-align:left;width:100%;border:none;border-radius:0;padding:14px;border-bottom:1px solid var(--line)}
+.head{background:var(--paper);font-size:13px;color:var(--muted);padding:9px 14px}
+.row[aria-current=true],.link[aria-current=true]{background:var(--wash);color:var(--accent)}
+.row strong,.row small,.link small{display:block}
+.row small{margin-top:3px}
+.row span:last-child,.head span:last-child{text-align:right}
+#more{margin-top:16px}
+.pair{justify-content:space-between}
+#back{color:var(--accent);border:none;background:transparent;padding:5px}
+#detail{margin-top:12px}
+#detail h2{font-size:17px;margin-bottom:6px}
+#detail p{margin-top:8px}
+#detail code{font-size:12px}
+.link{display:block;width:100%;text-align:left;margin:5px 0;padding:10px 12px;border:1px solid var(--line)}
+.link strong{font-weight:600}
+.note{margin-top:20px;padding:11px 0;border-top:1px solid var(--line)}
+#notice{font-size:13px;color:var(--muted);margin:12px 0}
+.empty{text-align:center;padding:34px 14px;background:var(--paper);color:var(--muted)}
+#detail:focus{outline:none}
+@media(max-width:940px){main{grid-template-columns:minmax(0,1fr) 320px}nav{gap:15px}.row,.head{grid-template-columns:minmax(0,1fr) 78px 64px;gap:8px}}
+@media(max-width:790px){
+header{padding:12px 16px;flex-wrap:wrap;gap:9px}
+main{display:block;height:auto}
+section,aside{padding:16px;overflow:visible}
+aside{border:0;border-top:1px solid var(--line)}
+nav{gap:4px 14px;margin:12px 0}
+.row,.head{padding:11px 4px;font-size:13px;grid-template-columns:minmax(0,1fr) 70px 52px}
+.stats b{font-size:15px}
+.legend{gap:10px}
+#revision{font-size:12px}
+h1{font-size:16px}
+}
+button.primary{background:var(--accent);color:white;border-color:var(--accent);font-weight:600}
+button.primary:hover:enabled{background:#004e45}
+button:disabled{cursor:default;opacity:.55}
+#edit{display:block;margin:15px 0 5px}
+#health[aria-pressed=false]{color:var(--ochre)}
+nav{column-gap:clamp(12px,1.6vw,24px);row-gap:0}
+dialog{padding:0;border:1px solid var(--line);border-radius:14px;width:min(920px,94vw);max-height:94dvh;color:var(--ink);background:white}
+dialog::backdrop{background:rgba(18,40,44,.43)}
+dialog>div{padding:18px 22px}
+dialog .pair{flex-wrap:wrap}
+#editHead{border-bottom:1px solid var(--line)}
+#editHead h2{margin:5px 0}
+#editBody{display:grid;grid-template-columns:1.2fr 1fr;gap:24px}
+#editBody>div{min-width:0}
+#editBody h3{margin:0 0 10px}
+#candidates,#diff{max-height:min(34vh,352px);overflow:auto;margin:10px 0}
+#diff{max-height:min(22vh,210px)}
+#candidates label,#diff div{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:10px 6px}
+#candidates label{cursor:pointer}
+#candidates label:hover{background:var(--paper)}
+#candidates label:has(input:checked){background:var(--wash)}
+#candidates small,#diff small{display:block}
+#candidates input{width:17px;height:17px;flex:none;accent-color:var(--accent)}
+#diff b{flex:none}
+#lookup{width:100%}
+#why{padding:9px 11px;resize:vertical;border:1px solid #a4b9bb;color:var(--ink);border-radius:7px;font:inherit;margin:6px 0;width:100%}
+#editFoot{border-top:1px solid var(--line)}
+#editFoot .tools{margin:0}
+#editStatus{flex:1;min-width:180px}
+@media(max-width:700px){
+ #editBody{grid-template-columns:1fr;gap:12px}
+ dialog>div{padding:12px 15px}
+ #editFoot{gap:5px}
+ #editFoot .tools{justify-content:space-between;width:100%}
+ #candidates{max-height:25vh}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M6 7v18m0-9h5c7 0 5-9 12-9m-12 9c7 0 5 9 12 9"/><g fill="white"><circle cx="6" cy="7" r="3.5"/><circle cx="6" cy="25" r="3.5"/><circle cx="26" cy="7" r="3.5"/><circle cx="26" cy="25" r="3.5"/></g></svg>BioFlow</div>
+<h1 id="project"></h1><small id="revision"></small>
+</header>
+<main>
+<section>
+<div class="stats"><b id="total"></b><span id="affected" class="warn"></span></div>
+<div id="bar" aria-hidden="true"></div><div id="legend" class="legend"></div>
+<p id="facts" class="muted"></p>
+<nav aria-label="项目视图"></nav>
+<div class="tools"><input id="search" type="search" aria-label="搜索当前列表" placeholder="搜索名称、路径或运行 ID"><select id="filter" aria-label="筛选当前列表"></select></div>
+<p id="notice"></p>
+<div id="head" class="head"></div>
+<div id="list"></div><button id="more">显示更多</button>
+</section>
+<aside>
+<div class="pair"><h2 id="title">详情</h2><button id="back" hidden>返回上一项</button></div>
+<div id="detail" tabindex="-1"></div>
+<p class="note muted" id="note"></p>
+</aside>
+</main>
+<dialog id="editor" aria-labelledby="editTitle">
+<div id="editHead">
+ <div class="pair"><h2 id="editTitle">编辑上游依赖</h2><button id="cancel">关闭</button></div>
+ <p id="editTarget"></p><small id="editNote"></small>
+</div>
+<div id="editBody">
+ <div>
+  <h3>选择上游运行</h3>
+  <input id="lookup" type="search" placeholder="搜索模块、节点或完整运行 ID" aria-label="查找候选上游运行" autofocus>
+  <div id="candidates"></div>
+  <div class="pair"><small id="shown"></small><button id="moreChoices">更多运行</button></div>
+ </div>
+ <div>
+  <h3 id="comparison">变更预览</h3><div id="diff"></div>
+  <label for="why">修正原因（必填）</label>
+  <textarea id="why" maxlength="500" rows="2" placeholder="说明核对依据，不要填入敏感信息"></textarea>
+  <small>导出后在项目根目录复核，确认前不会写入项目。</small>
+  <p><code>bioflow dependency review dependency.json</code></p>
+ </div>
+</div>
+<div id="editFoot" class="pair">
+ <small id="editStatus" role="status"></small>
+ <div class="tools"><button id="resetEdit">还原选择</button><button id="saveEdit" class="primary" disabled>导出修正清单</button></div>
+</div>
+</dialog>
+<script id="snapshot" type="application/json">__DASHBOARD__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("snapshot").textContent);
+const {counts,impact,modules,runs,branches,documents}=data;
+const titles={modules:"模块",health:"健康检查",files:"文件变化",runs:"运行版本",branches:"分支",docs:"文档与提醒"};
+const cols={health:["检查项","级别","对象"],modules:["模块","有效 / 运行","受影响"],files:["变化文件","状态","直接关联"],runs:["节点与版本","有效性","影响"],branches:["分支","状态","末端"],docs:["文档与提醒","状态","类型"]};
+const names={unknown:"未知",valid:"有效",invalidated:"已失效",succeeded:"成功",registered:"已登记",running:"运行中",failed:"失败",interrupted:"中断",exploratory:"探索",accepted:"已接受",pruned:"已剪枝",rejected:"已拒绝",unverified:"未验证",passed:"通过",modified:"已修改",moved:"疑似移动",missing:"缺失",restored:"重新出现",added:"未登记",untracked:"未跟踪",match:"一致",oversize:"超出限制",unsafe:"路径异常",unreadable:"不可读",input:"输入",output:"输出",script:"脚本",warning:"待核对",active:"活跃",confirmed:"已确认"};
+const name=k=>names[k]||k;
+const tone=k=>["modified","moved","unknown","warning","unverified"].includes(k)?"warn":["invalidated","missing","unsafe","failed"].includes(k)?"fail":["valid","match","accepted"].includes(k)?"ok":"";
+const runMap=new Map(runs.map(r=>[r.run_id,r])),parents=new Map(),children=new Map(),versions=new Map();
+const affected=new Set([...impact.direct_ids,...impact.downstream_ids]),direct=new Set(impact.direct_ids);
+const add=(map,k,v)=>{if(!map.has(k))map.set(k,[]);map.get(k).push(v)};
+for(const r of runs)add(versions,r.node_id,r);
+for(const rows of versions.values())rows.sort((a,b)=>a.version-b.version);
+for(const [p,c] of data.edges){add(parents,c,p);add(children,p,c)}
+const files=impact.files.slice().sort((a,b)=>Number(!a.references.length)-Number(!b.references.length)||a.path.localeCompare(b.path));
+const docs=["progress","parameters"].map(k=>({label:k==="progress"?"进度文档":"参数文档",...documents[k]}));
+for(const w of data.warnings)docs.push({label:w.message,integrity:"warning"});
+const collection={modules,health:data.health.issues,files,runs:[...runs].sort((a,b)=>a.module.localeCompare(b.module)||a.node.localeCompare(b.node)||b.version-a.version),branches,docs};
+const head=$("head"),detail=$("detail"),search=$("search"),filter=$("filter"),list=$("list");
+function el(tag,text,cls){
+  const n=document.createElement(tag);
+  if(text!=null)n.textContent=text;
+  if(cls)n.className=cls;
+  return n;
+}
+function btn(text,fn,cls){const n=el("button",text,cls);n.onclick=fn;return n}
+function reachable(seeds){
+  const seen=new Set(seeds),queue=[...seen];
+  for(let i=0;i<queue.length;i++)for(const c of children.get(queue[i])||[]){
+    if(!seen.has(c)){seen.add(c);queue.push(c)}
+  }
+  return seen;
+}
+function label(r){return r.node+" v"+r.version}
+function risk(id){return direct.has(id)?"直接":affected.has(id)?"下游":"—"}
+function runButton(id,note=""){
+  if(!runMap.has(id))return el("p","缺失运行 "+id,"fail");
+  const r=runMap.get(id),b=btn(null,()=>show("runs",r,true),"link");
+  b.append(el("strong",label(r)),el("small",[r.module,note||name(r.validity)].join(" · ")));
+  return b;
+}
+function group(title,items,make){
+  if(!items.length)return;
+  detail.append(el("h3",title+" · "+items.length));
+  const box=el("div"),more=btn("显示更多",append);
+  let i=0;
+  function append(){
+    const end=Math.min(i+30,items.length);
+    while(i<end)box.append(make(items[i++]));
+    more.hidden=i===items.length;
+  }
+  append();detail.append(box,more);
+}
+function branchLinks(ids){
+  const rows=branches.filter(b=>b.tips.some(t=>ids.has(t)));
+  group("相关分支",rows,b=>btn(b.name,()=>show("branches",b,true),"link"));
+}
+function describeFile(f){
+  detail.append(el("h2",f.path),el("span",name(f.status),tone(f.status)));
+  if(f.previous_path)detail.append(el("p","原路径 "+f.previous_path,"muted"));
+  const roles=new Map();
+  for(const ref of f.references)add(roles,ref.run_id,name(ref.role));
+  const all=reachable(roles.keys()),other=[...all].filter(id=>!roles.has(id));
+  if(!roles.size)detail.append(el("p","没有已登记的关联运行，无法据此判定下游范围。"));
+  group("直接关联",[...roles.keys()],id=>runButton(id,roles.get(id).join("、")));
+  group("可能受影响的下游",other,id=>runButton(id));
+  branchLinks(all);
+}
+function describeRun(r){
+  const id=r.run_id,up=parents.get(id)||[],down=children.get(id)||[];
+  detail.append(el("h2",label(r)),el("div",r.module,"muted"),el("code",id),
+    el("p","执行 "+name(r.execution_status)+" · 校验 "+name(r.validation_status)),
+    el("p","有效性 "+name(r.validity)+" · 审阅 "+name(r.review_status)));
+  if(!r.input_complete)detail.append(el("p","输入清单不完整，追溯范围可能不足。","warn"));
+  const edit=btn("编辑上游依赖",()=>editParents(r),"primary");
+  edit.id="edit";detail.append(edit);
+  const old=runMap.get(r.source_run_id);
+  if(old){
+    const before=new Set(parents.get(old.run_id)||[]),after=new Set(up);
+    detail.append(el("h3","修正来源"),runButton(old.run_id));
+    group("新增上游",up.filter(p=>!before.has(p)),p=>runButton(p));
+    group("移除上游",[...before].filter(p=>!after.has(p)),p=>runButton(p));
+  }
+  group("同节点其他版本",versions.get(r.node_id).filter(v=>v!==r),v=>runButton(v.run_id));
+  group("直接上游",up,p=>runButton(p));
+  group("直接下游",down,c=>runButton(c));
+  group("直接关联的变化文件",files.filter(f=>f.references.some(ref=>ref.run_id===id)),f=>btn(f.path,()=>show("files",f,true),"link"));
+  if(!up.length&&!down.length)detail.append(el("p","没有登记上下游关系。","muted"));
+}
+function describeModule(m){
+  const items=collection.runs.filter(r=>r.module_id===m.id);
+  detail.append(el("h2",m.name),el("span",m.nodes+" 个节点 · "+m.runs+" 条运行 · "+m.affected+" 条可能受影响","muted"));
+  group("可能受影响",items.filter(r=>affected.has(r.run_id)),r=>runButton(r.run_id,risk(r.run_id)+" · "+name(r.validity)));
+  group("其他运行",items.filter(r=>!affected.has(r.run_id)),r=>runButton(r.run_id));
+  if(!items.length)detail.append(el("p","该模块还没有登记运行。"));
+}
+function describeBranch(b){
+  detail.append(el("h2",b.name),el("span",name(b.status)));
+  group("分支末端",b.tips,id=>runButton(id,affected.has(id)?"可能受影响":name(runMap.get(id)?.validity)));
+}
+function describeDoc(d){
+  detail.append(el("h2",d.label),el("span",name(d.integrity),tone(d.integrity)));
+  if(d.path)detail.append(el("p",d.path),el("p","上次正式更新 "+(d.last_bioflow_update||"暂无记录"),"muted"));
+  const pending=new Set(d.pending_modules||[]);
+  group("失效后待更新的模块",modules.filter(m=>pending.has(m.id)),m=>btn(m.name,()=>show("modules",m,true),"link"));
+}
+const severityName={error:"错误",warning:"提醒",info:"提示"};
+function target(issue){
+  const r=runMap.get(issue.run_id);
+  return issue.path||(r?r.module+" / "+label(r):issue.run_id||issue.plan_id);
+}
+function describeHealth(issue){
+  detail.append(el("h2",issue.message),el("span",severityName[issue.severity],issue.severity==="error"?"fail":"warn"),el("p",issue.hint));
+  if(issue.run_id)detail.append(el("h3","关联运行"),runButton(issue.run_id));
+  if(issue.parent_id)detail.append(el("h3","上游"),runButton(issue.parent_id));
+  if(issue.plan_id)detail.append(el("code",issue.plan_id));
+  if(issue.document){
+    const doc=docs.find(d=>d.path===issue.path);
+    if(doc)detail.append(btn(doc.label,()=>show("docs",doc,true),"link"));
+  }else if(issue.path){
+    const file=files.find(f=>f.path===issue.path);
+    if(file)detail.append(btn(file.path,()=>show("files",file,true),"link"));
+  }
+}
+const describe={health:describeHealth,files:describeFile,runs:describeRun,modules:describeModule,branches:describeBranch,docs:describeDoc};
+let tab="modules",limit=80,current=null,trail=[];
+function show(kind,row,push=false,focus=true){
+  if(push&&current)trail.push(current);
+  current=row?[kind,row]:null;
+  $("title").textContent=titles[kind]+"详情";
+  $("back").hidden=!trail.length;
+  detail.replaceChildren();
+  if(row)describe[kind](row);else detail.append(el("p","暂无可查看的条目。","muted"));
+  for(const b of list.children)b.setAttribute("aria-current",String(b.item===row));
+  $("detail").parentNode.scrollTop=0;
+  if(focus){
+    detail.focus({preventScroll:true});
+    if(matchMedia("(max-width:790px)").matches)detail.parentNode.scrollIntoView();
+  }
+}
+$("back").onclick=()=>{if(trail.length)show(...trail.pop())};
+function fields(r){
+  if(tab==="health")return [r.message,target(r),severityName[r.severity],r.document?"文档":r.path?"文件":r.plan_id?"计划":"运行",r.severity==="error"?"fail":"warn"];
+  if(tab==="modules")return [r.name,r.nodes+" 个节点",r.valid_runs+" / "+r.runs,r.affected,r.affected?"warn":""];
+  if(tab==="files")return [r.path,r.previous_path?"原路径 "+r.previous_path:"",name(r.status),new Set(r.references.map(x=>x.run_id)).size,tone(r.status)];
+  if(tab==="runs")return [label(r),r.module+(r.source_run_id?" · 依赖修正":""),name(r.validity),risk(r.run_id),tone(r.validity)];
+  if(tab==="branches")return [r.name,r.tips.some(id=>affected.has(id))?"可能受影响":"",name(r.status),r.tips.length,tone(r.status)];
+  return [r.label,r.path||"",name(r.integrity),r.path?"文档":"提醒",tone(r.integrity)];
+}
+function render(reset=true){
+  const q=search.value.trim().toLowerCase(),key=filter.value;
+  const rows=collection[tab].filter(r=>{
+    if(tab==="health")return (!key||key===r.severity)&&(!q||[r.message,r.code,r.run_id,r.parent_id,target(r)].some(v=>v&&v.toLowerCase().includes(q)));
+    if(key==="affected"&&!(r.affected||affected.has(r.run_id)||r.tips?.some(id=>affected.has(id))))return false;
+    if(key==="revised"&&!r.source_run_id)return false;
+    if(key==="linked"&&!r.references.length)return false;
+    if(key==="unknown"&&r.validity!=="unknown")return false;
+    if(key==="incomplete"&&r.input_complete)return false;
+    return !q||[r.name,r.node,r.module,r.run_id,r.path,r.previous_path,r.label].some(v=>v&&v.toLowerCase().includes(q));
+  });
+  $("notice").textContent="显示 "+Math.min(rows.length,limit)+" / "+rows.length+" 项"+(tab==="files"?" · 按登记路径追溯，疑似移动需核对":"");
+  list.replaceChildren();
+  for(const r of rows.slice(0,limit)){
+    const [title,sub,state,count,cls]=fields(r),b=btn(null,()=>{trail=[];show(tab,r)},"row"),cell=el("span");
+    cell.append(el("strong",title));
+    if(sub)cell.append(el("small",sub));
+    b.item=r;b.append(cell,el("span",state,tab==="modules"?"":cls),el("span",count,tab==="modules"?cls:""));list.append(b);
+  }
+  if(!rows.length)list.append(el("p",key||q?"没有匹配项，请调整筛选。":"暂无记录。","empty"));
+  $("more").hidden=limit>=rows.length;
+  if(reset){trail=[];show(tab,rows[0],false,false)}
+  else for(const b of list.children)b.setAttribute("aria-current",String(b.item===current?.[1]));
+}
+function switchTab(id){
+  tab=id;limit=80;search.value="";
+  for(const b of document.querySelectorAll("nav button"))b.setAttribute("aria-pressed",String(b.id===id));
+  head.replaceChildren(...cols[id].map(t=>el("span",t)));
+  filter.replaceChildren(new Option("全部",""));
+  if(tab==="health")for(const [value,title] of Object.entries(severityName))filter.add(new Option(title,value));
+  if(["modules","branches","runs"].includes(tab))filter.add(new Option("可能受影响","affected"));
+  if(tab==="runs"){filter.add(new Option("依赖修正","revised"));filter.add(new Option("有效性未知","unknown"));filter.add(new Option("输入不完整","incomplete"))}
+  if(tab==="files")filter.add(new Option("已关联运行","linked"));
+  filter.hidden=filter.length===1;
+  render();
+}
+$("project").textContent=data.project.name;
+$("revision").textContent="离线快照 · 修订 "+data.project.revision;
+$("total").textContent=counts.modules+" 个模块 · "+counts.nodes+" 个节点 · "+counts.runs+" 条运行";
+$("affected").textContent=impact.counts.affected+" 条运行可能受影响";
+$("facts").textContent="依赖修正 "+data.revision_count+" 次 · 输入不完整 "+data.incomplete_count+" 条 · 待确认计划 "+data.pending_plans+" 份";
+$("note").textContent=impact.note;
+for(const [n,title,color] of [[counts.valid_runs,"有效","#00695d"],[counts.unverified_runs,"有效性未知","#ad7818"],[counts.invalidated_runs,"已失效","#ae3935"]]){
+  const part=el("div"),key=el("i",null,"key"),item=el("span");part.style.flex=String(n);part.style.background=key.style.background=color;
+  item.append(key,title+" "+n);$("legend").append(item);$("bar").append(part);
+}
+for(const [id,title] of Object.entries(titles)){
+  const b=btn(title+" "+collection[id].length,()=>switchTab(id));b.id=id;document.querySelector("nav").append(b);
+}
+search.oninput=filter.onchange=()=>{limit=80;render()};
+$("more").onclick=()=>{limit+=80;render(false)};
+function editParents(run){
+  const id=run.run_id, before=new Set(parents.get(id)||[]), blocked=reachable([id]);
+  const candidates=collection.runs.filter(r=>!blocked.has(r.run_id)||before.has(r.run_id));
+  candidates.sort((a,b)=>Number(before.has(b.run_id))-Number(before.has(a.run_id)));
+  const chosen=new Set(before),lookup=$("lookup"),reason=$("why"),save=$("saveEdit");
+  let page=50;
+  $("editTarget").textContent=run.module+" / "+label(run)+" → v"+(versions.get(run.node_id).at(-1).version+1)+"（未验证）";
+  $("editNote").textContent="原版本和 "+(blocked.size-1)+" 条下游记录保持不变。当前运行及其下游不能新增为上游。";
+  lookup.value=reason.value="";
+  function describeChoice(r){
+    const cell=el("span",label(r));
+    cell.append(el("small",r.module+" · "+name(r.validity)+" · "+r.run_id.slice(0,8)));
+    return cell;
+  }
+  function refresh(){
+    const added=[...chosen].filter(key=>!before.has(key)),removed=[...before].filter(key=>!chosen.has(key));
+    const diff=$("diff");diff.replaceChildren();
+    $("comparison").textContent="新增 "+added.length+" · 移除 "+removed.length+" · 保留 "+(before.size-removed.length);
+    const changes=[...added,...removed];
+    for(const key of changes.slice(0,100)){
+      const line=el("div"),r=runMap.get(key);
+      line.append(el("b",chosen.has(key)?"新增":"移除",chosen.has(key)?"ok":"fail"),r?describeChoice(r):el("span",key));
+      diff.append(line);
+    }
+    if(changes.length>100)diff.append(el("p","仅展示前 100 项，请在 CLI 复核全部变更。","muted"));
+    if(!changes.length)diff.append(el("p","调整上游选择后，在这里核对变化。","muted"));
+    const error=!changes.length?"尚未更改依赖。":!reason.value.trim()?"请填写修正原因。":chosen.size>20000?"一次最多选择 20,000 个上游。":"";
+    save.disabled=!!error;
+    $("editStatus").textContent=error||"选中 "+chosen.size+" 个上游，新增运行的已登记输出将作为输入。";
+  }
+  function renderChoices(){
+    const term=lookup.value.trim().toLowerCase();
+    const rows=candidates.filter(r=>[r.module,label(r),r.run_id].some(v=>v.toLowerCase().includes(term)));
+    const box=$("candidates");box.replaceChildren();
+    for(const r of rows.slice(0,page)){
+      const row=el("label"),check=el("input");
+      check.type="checkbox";check.value=r.run_id;check.checked=chosen.has(r.run_id);
+      check.onchange=()=>{if(check.checked)chosen.add(r.run_id);else chosen.delete(r.run_id);refresh()};
+      row.append(check,describeChoice(r));box.append(row);
+    }
+    $("shown").textContent="显示 "+Math.min(page,rows.length)+" / "+rows.length+" 条候选";
+    $("moreChoices").hidden=page>=rows.length;
+    if(!rows.length)box.append(el("p",term?"没有匹配的候选。":"没有符合条件的上游。","muted"));
+  }
+  $("moreChoices").onclick=()=>{page+=50;renderChoices()};
+  lookup.oninput=()=>{page=50;renderChoices()};
+  reason.oninput=refresh;
+  $("resetEdit").onclick=()=>{chosen.clear();before.forEach(key=>chosen.add(key));lookup.value="";page=50;renderChoices();refresh()};
+  $("cancel").onclick=()=>$("editor").close();
+  save.onclick=()=>{
+    const edit={version:1,snapshot:data.edit_snapshot,source_run_id:id,parents:[...chosen].sort(),reason:reason.value.trim()};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(edit,null,2)],{type:"application/json"}));
+    const a=el("a");a.href=url;a.download="dependency.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);
+    $("editStatus").textContent="已请求下载。先预览，再加 --prepare 生成计划。";
+  };
+  renderChoices();refresh();$("editor").showModal();
+}
+switchTab("modules");
+</script>
+</body>
+</html>

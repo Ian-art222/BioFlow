@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BioFlow · 分析依赖图</title>
+<style>
+:root{--ink:#192f36;--muted:#526970;--line:#dce4e6;--accent:#00695d;--wash:#e5f4ef;--paper:#f4f8f8;--red:#ae3935;--ochre:#865b0a}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:14px/1.5 system-ui,"Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;display:grid;grid-template-rows:auto auto 1fr;height:100vh;height:100dvh}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #cad6d9;border-radius:7px;padding:8px 12px;min-width:0}
+button,select{cursor:pointer}
+button:hover,select:hover{background:var(--paper);border-color:#8ea8ae}
+button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid #347aca;outline-offset:2px}
+::selection{background:#bde9db}input{caret-color:var(--accent)}
+*{scrollbar-color:#b6c9cb transparent;scrollbar-width:thin}
+svg{display:block}
+header,.bar,.brand,.views,.zoom,.legend,.line,.counts{display:flex;align-items:center}
+header,.bar{gap:18px;border-bottom:1px solid var(--line);padding:13px 24px}
+.brand{font-weight:720;font-size:19px;gap:8px;letter-spacing:-.5px}
+.brand svg{width:30px;height:30px;color:var(--accent)}
+h1,h2,h3,p{margin:0}
+h1{font-size:16px;font-weight:600;white-space:nowrap;padding-left:18px;border-left:1px solid var(--line)}
+#project{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+#revision{margin-left:auto;white-space:nowrap;font-size:13px;color:var(--muted)}
+.bar{gap:12px;position:relative;z-index:4}
+.views,.zoom{gap:2px;background:var(--paper);border-radius:8px;padding:3px;border:1px solid var(--line)}
+.views button,.zoom button{background:transparent;border:none;font-size:13px;padding:6px 14px}
+.views button:hover,.zoom button:hover{background:#e5eeee}
+.views [aria-pressed=true],.views [aria-pressed=true]:hover{background:var(--accent);color:white}
+select{max-width:210px;flex:1}
+.search{position:relative;margin-left:auto;width:min(29vw,340px)}
+.search svg{position:absolute;top:11px;left:12px;color:var(--muted)}
+input{padding-left:38px;width:100%}
+#hits{position:absolute;right:0;top:46px;width:max(100%,280px);max-height:44vh;overflow:auto;background:white;box-shadow:0 6px 24px #142f3921;border-radius:10px;padding:6px}
+#hits p{padding:10px}
+#hits button,.related{display:flex;gap:10px;align-items:center;text-align:left;width:100%;border:0;overflow-wrap:anywhere}
+#hits small,.related small{margin-left:auto;white-space:nowrap;color:var(--muted)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 318px;min-height:0}
+#plot{min-width:0;min-height:0;display:grid;grid-template-rows:auto 1fr auto;background:var(--paper)}
+.counts{padding:16px 22px 6px;color:var(--muted);font-size:13px;gap:8px;flex-wrap:wrap}
+#total{color:var(--ink);font-weight:620}
+#viewport{position:relative;overflow:auto;min-height:0;cursor:grab;overscroll-behavior:contain}
+#viewport.drag{cursor:grabbing;user-select:none}
+#surface{position:relative;overflow:hidden;min-width:100%;min-height:100%}
+#world{position:absolute;transform-origin:0 0;inset:0 auto auto 0}
+#edges{position:absolute;inset:0;overflow:visible}
+.node{position:absolute;display:grid;grid-template-columns:1fr auto;gap:6px 8px;align-content:center;text-align:left;border-radius:12px;background:white;padding:13px 15px;border:1.5px solid #b8cacc}
+.node:hover{background:#fff;border-color:var(--accent)}
+.node strong,.node small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node strong{font-size:16px;letter-spacing:-.2px}
+.node small{font-size:13px;color:var(--muted);grid-column:1/-1}
+.node .version{font-size:13px;color:var(--muted)}
+.node .state{font-size:12px;grid-column:1/-1;display:flex;align-items:center;gap:6px}
+.fork{margin-left:auto;font-weight:550;color:#534d98}
+.node[aria-pressed=true]{background:#fff;outline:2px solid var(--accent);outline-offset:2px;border-color:var(--accent)}
+.node[aria-pressed=true] strong{color:var(--accent)}
+.node.off{opacity:.58}
+.node.off:hover,.node.off:focus{opacity:1}
+.valid{color:var(--accent)}.unknown{color:var(--ochre)}.invalidated{color:var(--red)}
+.dot{width:9px;height:9px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+.dot.unknown{border-radius:1px;transform:rotate(45deg);width:8px;height:8px}
+.dot.invalidated{border-radius:1px}
+footer{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 20px 18px}
+.legend{gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.legend span{display:flex;align-items:center;gap:6px}
+.zoom{background:white}
+.zoom button{padding:7px 10px}
+#scale{min-width:50px;text-align:center;font-size:12px}
+aside{padding:22px;background:white;border-left:1px solid var(--line);overflow:auto;min-height:0;overflow-wrap:anywhere}
+h2{font-size:21px;line-height:1.35;letter-spacing:-.4px}
+#details .line{margin-top:7px;color:var(--muted)}
+code{display:block;margin:10px 0;font:12px/1.55 ui-monospace,monospace;color:#526970;user-select:all}
+dl{display:grid;grid-template-columns:6em 1fr;gap:12px;margin:18px 0 0;padding:18px 0;border-block:1px solid var(--line)}
+dt{color:var(--muted)}
+dd{margin:0;text-align:right;font-weight:550}
+h3{font-size:14px;margin:20px 0 7px}
+.related{padding:8px 4px;font-size:13px}
+.help{font-size:12px;color:var(--muted);margin-top:14px}
+#blank{position:absolute;inset:42% 12px auto;color:var(--muted);text-align:center}
+#map{position:absolute;inset:0;cursor:crosshair}
+@media(max-width:950px){
+main{grid-template-columns:minmax(0,1fr) 270px}.bar,header{padding:11px 15px;gap:9px}.views button{padding:7px 10px}
+aside{padding:16px}footer{padding:8px 12px}.legend{gap:9px}.counts{padding:10px 14px}
+}
+@media(max-width:740px){
+body{height:auto;min-height:100dvh;display:block}header{flex-wrap:wrap}h1{padding-left:10px}
+#revision{font-size:12px}#project{order:4;width:100%;font-size:13px}
+.bar{flex-wrap:wrap}.views{width:100%}.views button{flex:1}.search{width:56%}
+select,input{font-size:14px}#hits{max-width:90vw}
+main{display:block}#plot{height:60vh;min-height:410px}aside{border:0;border-top:1px solid var(--line);padding:20px}
+.node{padding:10px;gap:5px}.node strong{font-size:17px}.node small,.node .state{font-size:14px}
+.counts{font-size:12px}.legend{gap:10px}.zoom button{padding:8px}.zoom{margin-left:auto}footer{padding:8px 12px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 7v18m0-9h5c7 0 5-9 12-9m-12 9c7 0 5 9 12 9"/><g fill="white"><circle cx="6" cy="7" r="3.5"/><circle cx="6" cy="25" r="3.5"/><circle cx="26" cy="7" r="3.5"/><circle cx="26" cy="25" r="3.5"/></g></svg>BioFlow</div>
+ <h1>分析依赖图</h1><div id="project"></div><div id="revision"></div>
+</header>
+<div class="bar">
+ <div class="views" role="group" aria-label="查看范围">
+  <button data-mode="all">全图</button><button data-mode="near">相邻运行</button><button data-mode="up">上游</button><button data-mode="down">下游影响</button>
+ </div>
+ <select id="branch" aria-label="筛选分支"><option value="">全部分支</option></select>
+ <div class="search">
+  <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.8"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/></svg>
+  <input type="search" id="query" placeholder="搜索运行、方法或 ID" aria-label="搜索运行、方法或 ID" autocomplete="off">
+  <div id="hits" hidden></div>
+ </div>
+</div>
+<main>
+<section id="plot" aria-label="依赖图画布">
+ <div class="counts"><span id="total" aria-live="polite"></span><span id="scope"></span></div>
+ <div id="viewport" tabindex="0" aria-label="从左到右为上游至下游，可拖动画布">
+   <div id="surface"><div id="world"><svg id="edges" aria-hidden="true"></svg><div id="cards"></div></div></div>
+   <canvas id="map" hidden></canvas>
+   <div id="blank" hidden>当前范围没有运行记录</div>
+ </div>
+ <footer>
+  <div class="legend"><span><i class="dot valid"></i>有效</span><span><i class="dot unknown"></i>待核实</span><span><i class="dot invalidated"></i>已失效</span><span id="direction">上游 → 下游</span></div>
+  <div class="zoom">
+   <button id="minus" aria-label="缩小"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 8h12" stroke="currentColor" stroke-width="2"/></svg></button>
+   <span id="scale"></span>
+   <button id="plus" aria-label="放大"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 8h12M8 2v12" stroke="currentColor" stroke-width="2"/></svg></button>
+   <button id="fit">适配画布</button>
+  </div>
+ </footer>
+</section>
+<aside aria-label="所选运行详情"><div id="details" aria-live="polite"></div>
+ <p class="help">影响范围仅按当前快照的依赖关系推算。运行有效性和科研审阅状态分别记录。</p>
+</aside>
+</main>
+<script id="snapshot" type="application/json">__BIOFLOW_GRAPH__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("snapshot").textContent);
+const byId = id => document.getElementById(id);
+const text = (tag, label, cls="") => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = label;
+  return el;
+};
+const labels = {valid:"有效", unknown:"待核实", invalidated:"已失效", succeeded:"成功", failed:"失败",
+  interrupted:"已中断", registered:"已登记", running:"运行中", unverified:"未校验", passed:"通过",
+  exploratory:"探索中", accepted:"已接受", rejected:"已拒绝"};
+const nodes = new Map(data.nodes.map(n=>[n.run_id,n]));
+const ids = [...nodes.keys()];
+const parents = new Map(ids.map(id=>[id,[]])), children = new Map(ids.map(id=>[id,[]]));
+for(const {parent,child} of data.edges){
+  children.get(parent).push(child);
+  parents.get(child).push(parent);
+}
+const branch = byId("branch"), query = byId("query"), hits = byId("hits");
+const viewport = byId("viewport"), world = byId("world"), surface = byId("surface"), map = byId("map");
+let width=192, vertical=false;
+const height=102, stepX=250, stepY=142;
+let mode="all", scope=new Set(ids), selected, zoom=1, bounds, overview=false, points=new Map();
+byId("project").textContent = data.project;
+byId("revision").textContent = "离线快照 · R"+data.revision;
+for(const b of data.branches) branch.add(new Option(b.name+" · "+labels[b.status],b.id));
+branch.disabled = !data.branches.length;
+function walk(start, links, allowed){
+  const found = new Set(start);
+  for(const id of found) for(const next of links.get(id)) if(!allowed || allowed.has(next)) found.add(next);
+  return found;
+}
+function initScope(){
+  const b = data.branches.find(item=>item.id===branch.value);
+  scope = b ? walk(b.tips,parents) : new Set(ids);
+  const sorted = [...scope].sort((a,b)=>children.get(b).length-children.get(a).length);
+  selected=sorted[0];
+  mode="all";
+  query.value="";
+  hits.hidden=true;
+  draw();
+}
+function choose(id){
+  selected=id;
+  hits.hidden=true;
+  query.value="";
+  draw();
+  document.querySelector("aside").scrollTop=0;
+}
+function resultButton(id){
+  const n=nodes.get(id), btn=text("button","","related");
+  btn.append(text("i","","dot "+n.validity),text("span",n.node),text("small","v"+n.version+" · "+labels[n.validity]));
+  btn.title=n.run_id;
+  btn.onclick=()=>choose(id);
+  return btn;
+}
+function details(up,down){
+  const panel=byId("details"), n=nodes.get(selected);
+  panel.replaceChildren();
+  if(!n){panel.append(text("h2","暂无运行"));return}
+  panel.append(text("h2",n.node+"  v"+n.version));
+  if(n.module!==n.node)panel.append(text("p",n.module,"line"));
+  panel.append(text("code",selected));
+  const dl=text("dl","");
+  const rows=[["分析方法",n.method || "未记录"],["执行状态",labels[n.execution_status]],
+    ["校验状态",labels[n.validation_status]],["有效性",labels[n.validity],n.validity],
+    ["科研审阅",labels[n.review_status]],["上游运行",up.size-1],["下游影响",down.size-1]];
+  for(const [key,value,cls] of rows) dl.append(text("dt",key),text("dd",value,cls));
+  panel.append(dl);
+  for(const [title,links] of [["直接上游",parents],["直接下游",children]]){
+    const relatives=links.get(selected).filter(id=>scope.has(id));
+    if(!relatives.length) continue;
+    panel.append(text("h3",title+" · "+relatives.length));
+    for(const id of relatives) panel.append(resultButton(id));
+  }
+  const tips=data.branches.filter(b=>b.tips.includes(selected));
+  if(tips.length) panel.append(text("h3","末端分支"),text("p",tips.map(b=>b.name).join("、")));
+}
+function layout(visible){
+  const degrees=new Map(), rank=new Map(), queue=[], layers=[];
+  for(const id of visible){
+    const count=parents.get(id).filter(p=>visible.has(p)).length;
+    degrees.set(id,count);
+    if(!count) queue.push(id);
+    rank.set(id,0);
+  }
+  for(const id of queue){
+    const level=rank.get(id);
+    (layers[level] ??= []).push(id);
+    for(const child of children.get(id)){
+      if(!visible.has(child))continue;
+      rank.set(child,Math.max(rank.get(child),level+1));
+      degrees.set(child,degrees.get(child)-1);
+      if(!degrees.get(child))queue.push(child);
+    }
+  }
+  if(queue.length!==visible.size) return null;
+  const rows=layers.reduce((m,l)=>Math.max(m,l.length),0);
+  const positions=new Map();
+  layers.forEach((layer,col)=>layer.forEach((id,row)=>{
+    const cross=row+(rows-layer.length)/2;
+    positions.set(id,vertical?{x:cross*169,y:col*stepY}:{x:col*stepX,y:cross*stepY});
+  }));
+  if(vertical)return {positions,w:(rows-1)*169+width,h:(layers.length-1)*stepY+height};
+  return {positions,w:(layers.length-1)*stepX+width,h:(rows-1)*stepY+height};
+}
+function svg(tag,attrs){
+  const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+  return el;
+}
+function drawCards(edges,up,down){
+  const lines=byId("edges"), cards=byId("cards");
+  lines.replaceChildren();
+  cards.replaceChildren();
+  lines.setAttribute("width",bounds.w);
+  lines.setAttribute("height",bounds.h);
+  for(const {parent,child} of edges){
+    const a=bounds.positions.get(parent), b=bounds.positions.get(child);
+    const x=vertical?a.y+height:a.x+width;
+    const y=vertical?a.x+width/2:a.y+height/2;
+    const end=vertical?b.y:b.x,t=vertical?b.x+width/2:b.y+height/2;
+    const hot=(up.has(parent)&&up.has(child))||(down.has(parent)&&down.has(child));
+    const invalid=nodes.get(child).validity==="invalidated";
+    const color=invalid?"#bc635b":hot?"#17796f":"#9bb0b5";
+    const middle=(x+end)/2;
+    const transform=vertical?"matrix(0 1 1 0 0 0)":"matrix(1 0 0 1 0 0)";
+    lines.append(svg("path",{d:"M"+x+" "+y+" C"+middle+" "+y+" "+middle+" "+t+" "+(end-7)+" "+t,transform,
+      stroke:color,"stroke-width":hot?2.4:1.6,"stroke-dasharray":invalid?"5 4":"none",fill:"none"}),
+      svg("path",{d:"M"+(end-9)+" "+(t-4)+" l8 4 -8 4Z",transform,fill:color}));
+  }
+  for(const [id,pos] of bounds.positions){
+    const n=nodes.get(id), el=text("button","","node"+(!up.has(id)&&!down.has(id)?" off":""));
+    el.setAttribute("aria-pressed",String(id===selected));
+    el.title=n.node+" · "+n.module+" · "+id;
+    Object.assign(el.style,{left:pos.x+"px",top:pos.y+"px",width:width+"px",height:height+"px"});
+    const state=text("span","","state "+n.validity);
+    state.append(text("i","","dot "+n.validity),labels[n.validity]);
+    if(n.shared)state.append(text("span","共享上游","fork"));
+    else if(n.multi_parent)state.append(text("span","多输入","fork"));
+    el.append(text("strong",n.node),text("span","v"+n.version,"version"),text("small",n.module===n.node ? (n.method||n.module) : n.module),state);
+    el.onclick=()=>{choose(id);byId("cards").querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})};
+    cards.append(el);
+  }
+}
+function drawOverview(edges,up,down){
+  // Dense snapshots use a single canvas, retaining all vertices and edges.
+  const w=viewport.clientWidth,h=viewport.clientHeight,ratio=Math.min(devicePixelRatio,2);
+  map.width=w*ratio; map.height=h*ratio;
+  map.style.width=w+"px";map.style.height=h+"px";
+  const ctx=map.getContext("2d");
+  ctx.scale(ratio,ratio);
+  points.clear();
+  for(const [id,p] of bounds.positions){
+    const x=24+(w-48)*(p.x+width/2)/bounds.w;
+    const y=16+(h-32)*(p.y+height/2)/bounds.h;
+    points.set(id,{x,y});
+  }
+  for(const {parent,child} of edges){
+    const a=points.get(parent),b=points.get(child);
+    ctx.strokeStyle=parent===selected||child===selected?"#00695d":"#4b737c24";
+    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+  }
+  for(const [id,p] of points){
+    ctx.fillStyle=({invalidated:"#b54035",unknown:"#98701c",valid:"#00695d"})[nodes.get(id).validity];
+    ctx.globalAlpha=up.has(id)||down.has(id)?1:.45;
+    const r=points.size>1000?1.5:3;
+    ctx.fillRect(p.x-r,p.y-r,2*r,2*r);
+  }
+  const p=points.get(selected);
+  ctx.globalAlpha=1;ctx.strokeStyle="#142d33";ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(p.x,p.y,7,0,Math.PI*2);ctx.stroke();
+}
+function scaleTo(value){
+  zoom=Math.min(2,Math.max(.08,value));
+  const w=bounds.w*zoom,h=bounds.h*zoom;
+  surface.style.width=(w+36)+"px";surface.style.height=(h+36)+"px";
+  world.style.left=Math.max(18,(viewport.clientWidth-w)/2)+"px";
+  world.style.top=Math.max(18,(viewport.clientHeight-h)/2)+"px";
+  world.style.transform="scale("+zoom+")";
+  const p=bounds.positions.get(selected);
+  viewport.scrollLeft=(p.x+width/2)*zoom+18-viewport.clientWidth/2;
+  viewport.scrollTop=(p.y+height/2)*zoom+18-viewport.clientHeight/2;
+  byId("scale").textContent=Math.round(zoom*100)+"%";
+  byId("minus").disabled=zoom<=.08;
+  byId("plus").disabled=zoom>=2;
+}
+function fit(){
+  scaleTo(Math.min(1.08,(viewport.clientWidth-40)/bounds.w,(viewport.clientHeight-40)/bounds.h));
+}
+function draw(){
+  const up=selected?walk([selected],parents,scope):new Set();
+  const down=selected?walk([selected],children,scope):new Set();
+  details(up,down);
+  for(const button of document.querySelectorAll("[data-mode]")){
+    button.setAttribute("aria-pressed",String(mode===button.dataset.mode));
+    button.disabled=!selected;
+  }
+  const near=selected?new Set([selected,...parents.get(selected),...children.get(selected)].filter(id=>scope.has(id))):new Set();
+  const visible={all:scope,up,down,near}[mode];
+  const edges=data.edges.filter(e=>visible.has(e.parent)&&visible.has(e.child));
+  byId("total").textContent=visible.size+" 次运行 · "+edges.length+" 条依赖";
+  vertical=viewport.clientWidth<640;
+  width=vertical?150:192;
+  byId("direction").textContent=vertical?"上游 ↓ 下游":"上游 → 下游";
+  viewport.setAttribute("aria-label",(vertical?"从上到下":"从左到右")+"为上游至下游，可拖动画布");
+  bounds=visible.size?layout(visible):null;
+  overview=Boolean(bounds && (visible.size>150 || Math.max(bounds.w,bounds.h)>16000));
+  byId("blank").hidden=Boolean(bounds);
+  byId("blank").textContent=visible.size?"记录中存在循环依赖，无法分层。请运行 bioflow doctor。":"当前范围没有运行记录";
+  surface.hidden=!bounds||overview;
+  map.hidden=!overview;
+  document.querySelector(".zoom").style.display=(!bounds||overview)?"none":"flex";
+  byId("scope").textContent=(data.scoped?"局部快照 · ":"")+(overview?"点选定位后可切换至相邻运行":"点选运行追溯上下游");
+  if(!bounds)return;
+  if(overview){
+    byId("cards").replaceChildren();
+    byId("edges").replaceChildren();
+    drawOverview(edges,up,down);
+  }
+  else{
+    drawCards(edges,up,down);
+    fit();
+    if(zoom<.52)scaleTo(.8);
+  }
+}
+function search(){
+  const phrase=query.value.trim().toLowerCase();
+  hits.replaceChildren();
+  hits.hidden=!phrase;
+  if(!phrase)return;
+  const matches=[...scope].filter(id=>{
+    const n=nodes.get(id);
+    return [id,n.node,n.method,n.module].join(" ").toLowerCase().includes(phrase);
+  });
+  for(const id of matches.slice(0,40))hits.append(resultButton(id));
+  if(!matches.length)hits.append(text("p","当前分支没有匹配的运行"));
+  if(matches.length>40)hits.append(text("p","仅显示前 40 项，请缩小搜索范围"));
+}
+query.oninput=search;
+query.onfocus=search;
+document.addEventListener("click",e=>{if(!e.target.closest(".search"))hits.hidden=true});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape")hits.hidden=true;
+  if(e.target===query && !e.isComposing && !hits.hidden){
+    if(e.key==="Enter") hits.querySelector("button")?.click();
+    if(e.key==="ArrowDown") hits.querySelector("button")?.focus();
+  }
+});
+for(const btn of document.querySelectorAll("[data-mode]")){
+  btn.onclick=()=>{mode=btn.dataset.mode;draw()};
+}
+branch.onchange=initScope;
+byId("fit").onclick=fit;
+byId("plus").onclick=()=>scaleTo(zoom*1.22);
+byId("minus").onclick=()=>scaleTo(zoom/1.22);
+map.onclick=e=>{
+  let distance=Infinity,nearest;
+  for(const [id,p] of points){
+    const d=Math.hypot(p.x-e.offsetX,p.y-e.offsetY);
+    if(d<distance){distance=d;nearest=id}
+  }
+  if(distance<=18)choose(nearest);
+};
+let drag=null;
+viewport.onpointerdown=e=>{
+  if(e.pointerType!=="mouse"||e.button!==0||e.target.closest("button")||overview)return;
+  drag={x:e.clientX+viewport.scrollLeft,y:e.clientY+viewport.scrollTop};
+  viewport.setPointerCapture(e.pointerId);
+  viewport.classList.add("drag");
+};
+viewport.onpointermove=e=>{
+  if(!drag)return;
+  viewport.scrollLeft=drag.x-e.clientX;viewport.scrollTop=drag.y-e.clientY;
+};
+viewport.onlostpointercapture=()=>{drag=null;viewport.classList.remove("drag")};
+initScope();
+new ResizeObserver(draw).observe(viewport);
+</script>
+</body>
+</html>

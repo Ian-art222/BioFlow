@@ -80,3 +80,24 @@ def test_unsafe_primary_rules_do_not_fall_back(project_root, session):
     write_file(project_root, "agent.md", "legacy")
     (project_root / "AGENTS.md").symlink_to(project_root.parent / "outside")
     assert tools.open_project(project_root)["error"]["code"] == "safety_refused"
+
+
+def test_branch_continuation_skips_documents_and_context(project_root, session, qc_chain, monkeypatch):
+    from bioflow.services import workspace
+
+    monkeypatch.setattr(workspace, "BRANCH_PAGE", 1)
+    for name in ("a", "b", "c"):
+        assert tools.create_branch(project_root, name, [qc_chain["cluster"]])["ok"]
+    first = tools.open_project(project_root)["data"]
+    assert first["branches"][0]["name"] == "a"
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("continuation must not reload the project")
+
+    monkeypatch.setattr(workspace, "get_context", unexpected)
+    monkeypatch.setattr(workspace, "_page", unexpected)
+    second = tools.open_project(project_root, branch_offset=first["next_branch_offset"])["data"]
+    assert set(second) == {"branches", "next_branch_offset"}
+    assert second["branches"][0]["name"] == "b"
+    third = tools.open_project(project_root, branch_offset=second["next_branch_offset"])["data"]
+    assert third["branches"][0]["name"] == "c" and third["next_branch_offset"] is None

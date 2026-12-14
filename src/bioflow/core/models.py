@@ -248,6 +248,7 @@ class ProgressUpdateSpec(Spec):
     module_id: str
     summary_line: str | None = None
     section_lines: list[str] = Field(default_factory=list)
+    append: bool = False
     note: str | None = None
 
 

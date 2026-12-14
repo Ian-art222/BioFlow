@@ -20,6 +20,7 @@ from ..core.errors import NotFoundError
 from ..core.ids import now_iso
 from ..runtime import Session
 from ..storage.repositories import Repository
+from . import warm_cache
 
 FTS_TABLE = "context_fts"
 MANAGED_SOURCES = ("run", "artifact", "checkpoint")
@@ -242,9 +243,10 @@ def stats(session: Session) -> dict[str, Any]:
     counts = {row["source_type"]: int(row["c"]) for row in rows}
     meta = {
         row["key"]: row["value"]
-        for row in conn.execute("SELECT key, value FROM context_index_meta").fetchall()
+        for row in conn.execute("SELECT key, value FROM context_index_meta WHERE key IN ('revision','rebuilt_at')").fetchall()
     }
     return {
+        "warm_cache": warm_cache.stats(session),
         "fts_available": _fts_exists(conn),
         "tokenizer": _tokenizer(conn),
         "documents": counts,

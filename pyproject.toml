@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bioflow"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Local-first bioinformatics project management, dependency-aware analysis tracking and MCP integration"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -35,6 +35,15 @@ bioflow = "bioflow.cli.main:main"
 
 [project.urls]
 Documentation = "https://github.com/Ian-art222/BioFlow#readme"
+
+[tool.hatch.version]
+path = "src/bioflow/__init__.py"
+
+[tool.hatch.build]
+dev-mode-dirs = ["src"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/skills", "/scripts", "/tests", "/docs", "/examples", "/LICENSE", "/README.md", "/CHANGELOG.md", "/AGENTS.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bioflow"]

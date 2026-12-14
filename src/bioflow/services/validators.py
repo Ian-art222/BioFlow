@@ -209,11 +209,24 @@ def validate_outputs(
             checks.append(
                 _check("table_title", relpath, "manual", "需人工确认第一行为英文 SCI 表题")
             )
+        # Discovery records generic output references. A matching figure bundle
+        # location does not declare an imported file to be a formal figure.
+        bundle_output = (
+            figure
+            and in_figure
+            and (
+                (
+                    pure.stem == pure.parent.name
+                    and suffix in {f.lower() for f in policy.figure.formats}
+                )
+                or pure.name in {f"{figure[1]}. Legend.txt", f"{pure.parent.name}.Legend.txt"}
+            )
+        )
         expected_dir = {
             "script": policy.directories.figure if figure_script else policy.directories.script,
             "figure": policy.directories.figure,
             "table": policy.directories.table,
-            "output": policy.directories.result,
+            "output": policy.directories.figure if bundle_output else policy.directories.result,
         }.get(artifact["kind"])
         if expected_dir and expected_dir not in pure.parts:
             checks.append(

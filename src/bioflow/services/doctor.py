@@ -15,6 +15,7 @@ from ..core.policy import load_policy
 from ..runtime import CONFIG_FILE, STATE_DIR, Session
 from ..storage.repositories import Repository
 from .cleanup import trash_usage
+from .document_state import document_state
 
 
 def _recovery_for_operation(session: Session, op: dict[str, Any]) -> dict[str, Any]:
@@ -88,21 +89,19 @@ def run_doctor(session: Session) -> dict[str, Any]:
     # artifacts
     present_missing = []
     drifted = []
-    for artifact in repo.artifacts():
+    artifacts = repo.artifacts()
+    for artifact in artifacts:
         path = session.root / artifact["relpath"]
-        if artifact["storage_status"] == "present" and not path.exists():
+        if artifact["storage_status"] != "present":
+            continue
+        if not path.exists():
             present_missing.append({"id": artifact["id"], "relpath": artifact["relpath"]})
-        elif (
-            artifact["storage_status"] == "present"
-            and path.exists()
-            and artifact["fingerprint"]
-            and not fingerprint_matches(artifact["fingerprint"], path)
-        ):
+        elif artifact["fingerprint"] and not fingerprint_matches(artifact["fingerprint"], path):
             drifted.append({"id": artifact["id"], "relpath": artifact["relpath"]})
     details["artifacts"] = {
         "missing": present_missing,
         "fingerprint_drift": drifted,
-        "total": len(repo.artifacts()),
+        "total": len(artifacts),
     }
     if present_missing:
         errors.append(f"{len(present_missing)} 个 present 成果文件缺失")
@@ -120,7 +119,7 @@ def run_doctor(session: Session) -> dict[str, Any]:
         warnings.append(f"{len(stuck)} 个运行处于 registered/running 状态，未登记完成")
 
     # plans and file operations
-    plans = repo.plans()
+    plans = repo.pending_plan_headers()
     in_flight = [p for p in plans if p["status"] in {"applying", "partial", "failed"}]
     recovery = []
     for plan in in_flight:
@@ -151,20 +150,14 @@ def run_doctor(session: Session) -> dict[str, Any]:
     if index_info.get("stale"):
         warnings.append("检索索引落后于当前 revision，运行 bioflow index rebuild 可重建")
 
-    # formal documents
-    policy = session.policy
+    documents, alerts = document_state(session)
     details["documents"] = {}
-    for kind, rel in (("progress", policy.documents.progress), ("parameters", policy.documents.parameters)):
-        path = Path(session.root / rel)
-        latest = repo.latest_document_export(kind, rel)
-        details["documents"][kind] = {
-            "path": rel,
-            "exists": path.exists(),
-            "last_export": latest["timestamp"] if latest else None,
-            "sha256": latest["sha256"] if latest else None,
-        }
-        if path.exists() and latest is None:
-            warnings.append(f"{rel} 尚未经 BioFlow 显式更新，内容可能过时")
+    warnings.extend(alert["message"] for alert in alerts)
+    for kind in ("progress", "parameters"):
+        info = documents[kind]
+        details["documents"][kind] = {**info, "last_export": info["last_bioflow_update"]}
+        if info["integrity"] == "untracked":
+            warnings.append(f"{info['path']} 尚未经 BioFlow 显式更新，内容可能过时")
 
     if not (session.root / CONFIG_FILE).exists():
         errors.append("bioflow.yaml 缺失")

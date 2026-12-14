@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -585,6 +586,31 @@ def list_runs(
     ]
 
 
+def _local_graph(
+    repo: Repository, root: str, depth: int | None
+) -> tuple[set[str], list[tuple[str, str]]]:
+    selected = {root}
+    if depth is not None and depth <= 0:
+        return selected, []
+    frontier = {root}
+    edges = set()
+    if depth is None:
+        # The default view includes immediate children as well as parents.
+        selected.update(child for _, child in repo.adjacent_edges(frontier, upstream=False))
+    for _ in range(1 if depth is None else depth):
+        incoming = repo.adjacent_edges(frontier, upstream=True)
+        edges.update(incoming)
+        frontier = {parent for parent, _ in incoming} - selected
+        selected.update(frontier)
+        if not frontier:
+            break
+
+    # Include edges between boundary nodes, even if traversal did not use them.
+    boundary = selected - {root} if depth is None else frontier
+    edges.update(repo.adjacent_edges(boundary, upstream=True))
+    return selected, sorted((p, c) for p, c in edges if p in selected)
+
+
 def graph_view(
     session: Session,
     *,
@@ -594,68 +620,27 @@ def graph_view(
     depth: int | None = None,
 ) -> dict[str, Any]:
     repo = session.repo
-    nodes = {n["id"]: n for n in repo.nodes()}
-    modules = {m["id"]: m for m in repo.modules()}
-    edges = repo.dependency_edges()
-
     if run_id:
         root = resolve_run(session, run_id)
-        selected = {root["id"]}
-        if depth is None:
-            selected |= {p for p, c in edges if c == root["id"]}
-            selected |= {c for p, c in edges if p == root["id"]}
-        else:
-            frontier = {root["id"]}
-            for _ in range(max(depth, 0)):
-                nxt: set[str] = set()
-                for parent, child in edges:
-                    if child in frontier:
-                        nxt.add(parent)
-                selected |= nxt
-                frontier = nxt
-                if not frontier:
-                    break
-    elif branch_id:
-        from .branches import branch_closure
-
-        selected = branch_closure(session, branch_id)
-    elif module_id:
-        module_nodes = {n["id"] for n in nodes.values() if n["module_id"] == module_id}
-        selected = {r["id"] for r in repo.runs() if r["node_id"] in module_nodes}
+        selected, edges = _local_graph(repo, root["id"], depth)
+        node_rows = repo.graph_nodes(ids=selected)
     else:
-        selected = {r["id"] for r in repo.runs()}
+        if branch_id:
+            from .branches import branch_closure
 
-    selected_edges = [{"parent": p, "child": c} for p, c in edges if p in selected and c in selected]
-    in_degree: dict[str, int] = {rid: 0 for rid in selected}
-    children: dict[str, list[str]] = {rid: [] for rid in selected}
-    for edge in selected_edges:
-        in_degree[edge["child"]] = in_degree.get(edge["child"], 0) + 1
-        children.setdefault(edge["parent"], []).append(edge["child"])
+            node_rows = repo.graph_nodes(ids=branch_closure(session, branch_id))
+        else:
+            node_rows = repo.graph_nodes(module_id=module_id)
+        selected = {row["run_id"] for row in node_rows}
+        edges = [(p, c) for p, c in repo.dependency_edges() if p in selected and c in selected]
 
-    node_rows = []
-    for rid in sorted(selected):
-        run = repo.find_run(rid)
-        if run is None:
-            continue
-        node = nodes.get(run["node_id"], {})
-        module = modules.get(node.get("module_id"), {})
-        node_rows.append(
-            {
-                "run_id": rid,
-                "node": node.get("logical_name"),
-                "node_id": run["node_id"],
-                "module": module.get("name"),
-                "module_id": module.get("id"),
-                "version": run["version"],
-                "method": run["method"],
-                "execution_status": run["execution_status"],
-                "validity": run["validity"],
-                "review_status": run["review_status"],
-                "shared": len(children.get(rid, [])) > 1,
-                "multi_parent": in_degree.get(rid, 0) > 1,
-            }
-        )
-    roots = [row["run_id"] for row in node_rows if in_degree.get(row["run_id"], 0) == 0]
+    selected_edges = [{"parent": p, "child": c} for p, c in edges]
+    in_degree = Counter(c for _, c in edges)
+    out_degree = Counter(p for p, _ in edges)
+    for row in node_rows:
+        row["shared"] = out_degree[row["run_id"]] > 1
+        row["multi_parent"] = in_degree[row["run_id"]] > 1
+    roots = [row["run_id"] for row in node_rows if not in_degree[row["run_id"]]]
     return {
         "nodes": node_rows,
         "edges": selected_edges,
@@ -710,13 +695,13 @@ def resolve_run(session: Session, ref: str) -> dict[str, Any]:
     run = repo.find_run(ref)
     if run:
         return run
-    matches = [r for r in repo.runs() if r["id"].startswith(ref)]
+    matches = repo.run_ids_with_prefix(ref)
     if len(matches) == 1:
-        return matches[0]
+        return repo.run(matches[0])
     if len(matches) > 1:
         raise UsageError(
             "运行 ID 前缀不唯一，请提供更长的 ID",
-            details={"prefix": ref, "matches": [r["id"] for r in matches]},
+            details={"prefix": ref, "matches": matches},
         )
     raise NotFoundError(
         "找不到运行；请使用 run ID（不接受“最新版本”这类隐式引用）",

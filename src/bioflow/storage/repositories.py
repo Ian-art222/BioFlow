@@ -7,10 +7,19 @@ are serialised canonically and parsed on read so callers get Python objects.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from typing import Any
 
 from ..core.errors import NotFoundError
 from ..core.ids import dumps, loads, new_id, now_iso
+
+
+def _id_batches(ids: set[str]) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """Keep IN clauses below SQLite's traditional 999-variable limit."""
+    ordered = sorted(ids)
+    for start in range(0, len(ordered), 500):
+        batch = tuple(ordered[start : start + 500])
+        yield ",".join("?" * len(batch)), batch
 
 
 def _run(row: sqlite3.Row) -> dict[str, Any]:
@@ -42,9 +51,13 @@ def _plan(row: sqlite3.Row) -> dict[str, Any]:
     return data
 
 
-def _checkpoint(row: sqlite3.Row) -> dict[str, Any]:
+def _checkpoint(row: sqlite3.Row, *, include_context: bool = False) -> dict[str, Any]:
     data = dict(row)
     data["task"] = loads(data.pop("task_json"))
+    if not include_context:
+        data["task"].pop("_context_marks", None)
+        data["task"].pop("_memory_marks", None)
+        data["task"].pop("_rollup",None)
     return data
 
 
@@ -147,6 +160,74 @@ class Repository:
             rows = self._all("SELECT * FROM events ORDER BY rowid DESC LIMIT ?", (limit,))
         return [_event(r) for r in rows]
 
+    # -- project status (omit potentially large JSON payloads) --------------
+    def module_counts(self) -> dict[str, dict[str, int]]:
+        rows = self._all(
+            "SELECT n.module_id, COUNT(DISTINCT n.id) AS nodes, COUNT(r.id) AS runs,"
+            " COUNT(CASE WHEN r.validity = 'valid' THEN 1 END) AS valid_runs,"
+            " COUNT(CASE WHEN r.validity = 'invalidated' THEN 1 END) AS invalidated_runs,"
+            " COUNT(CASE WHEN r.validity = 'unknown' THEN 1 END) AS unverified_runs"
+            " FROM nodes n LEFT JOIN runs r ON r.node_id = n.id GROUP BY n.module_id"
+        )
+        counts = {}
+        for row in rows:
+            values = dict(row)
+            module_id = values.pop("module_id")
+            counts[module_id] = values
+        return counts
+
+    def artifact_storage_counts(self) -> dict[str, int]:
+        rows = self._all(
+            "SELECT storage_status, COUNT(*) AS total FROM artifacts GROUP BY storage_status"
+        )
+        return {row["storage_status"]: row["total"] for row in rows}
+
+    def branch_tip_states(self) -> dict[str, list[dict[str, Any]]]:
+        rows = self._all(
+            "SELECT t.branch_id, t.run_id, r.execution_status, r.validity FROM branch_tips t"
+            " LEFT JOIN runs r ON r.id = t.run_id ORDER BY t.branch_id, t.run_id"
+        )
+        tips: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            tips.setdefault(row["branch_id"], []).append(dict(row))
+        return tips
+
+    def prepared_plan_ids(self) -> list[str]:
+        rows = self._all(
+            "SELECT id FROM operation_plans WHERE status = 'prepared' ORDER BY created_at DESC"
+        )
+        return [row["id"] for row in rows]
+
+    def progress_changes(self, relpath: str) -> dict[str, int]:
+        """Latest invalidation per module since its last explicit body edit."""
+        rows = self.conn.execute(
+            "SELECT revision, action, target_id, payload_json FROM events"
+            " WHERE action IN ('cascade_invalidate', 'formal_progress_updated')"
+            " ORDER BY rowid DESC"
+        )
+        updated: dict[str, int] = {}
+        affected: dict[str, int] = {}
+        for row in rows:
+            payload = loads(row["payload_json"])
+            if row["action"] == "formal_progress_updated":
+                if payload.get("document") == relpath and payload.get("body_updated"):
+                    updated.setdefault(row["target_id"], row["revision"])
+                continue
+            for rid in payload.get("affected") or [row["target_id"]]:
+                if rid:
+                    affected.setdefault(rid, row["revision"])
+        pending: dict[str, int] = {}
+        for placeholders, batch in _id_batches(set(affected)):
+            runs = self._all(
+                "SELECT r.id, n.module_id FROM runs r JOIN nodes n ON n.id = r.node_id"
+                f" WHERE r.id IN ({placeholders})", batch,
+            )
+            for run in runs:
+                mid, rev = run["module_id"], affected[run["id"]]
+                if rev > updated.get(mid, -1):
+                    pending[mid] = max(pending.get(mid, -1), rev)
+        return pending
+
     # -- modules ------------------------------------------------------------
     def insert_module(
         self, *, name: str, relpath: str, profile: str | None = None, module_id: str | None = None
@@ -215,6 +296,44 @@ class Repository:
         return [dict(r) for r in rows]
 
     # -- runs ---------------------------------------------------------------
+    def registered_script_paths(self) -> set[str]:
+        return {r[0] for r in self._all("SELECT DISTINCT script_ref FROM runs WHERE script_ref IS NOT NULL")}
+
+    def inventory_baseline(self) -> dict[str, dict[str, Any]]:
+        """Use the most recent registration per path, never an older active version."""
+        rows = self._all(
+            "SELECT relpath, kind, storage_status, fingerprint_json FROM artifacts "
+            "WHERE rowid IN (SELECT max(rowid) FROM artifacts GROUP BY relpath)"
+        )
+        return {
+            r["relpath"]: {
+                "kind": r["kind"],
+                "status": r["storage_status"],
+                "fingerprint": loads(r["fingerprint_json"], {}),
+            }
+            for r in rows
+        }
+
+    def inventory_updates(self, ids: set[str]) -> dict | None:
+        updates = {}
+        for placeholders, batch in _id_batches(ids):
+            rows = self._all(
+                "SELECT a.relpath, a.kind, a.storage_status, a.fingerprint_json FROM artifacts t "
+                "JOIN artifacts a ON a.rowid=(SELECT max(rowid) FROM artifacts WHERE relpath=t.relpath) "
+                f"WHERE t.id IN ({placeholders})", batch,
+            )
+            if len(rows) != len(batch):
+                return None
+            for row in rows:
+                updates[row["relpath"]] = {
+                    "kind": row["kind"], "status": row["storage_status"],
+                    "fingerprint": loads(row["fingerprint_json"], {}),
+                }
+        return updates
+
+    def registered_artifact_paths(self) -> set[str]:
+        return {r[0] for r in self._all("SELECT DISTINCT relpath FROM artifacts")}
+
     def insert_run(self, run: dict[str, Any]) -> str:
         run_id = run.get("id") or new_id()
         self.conn.execute(
@@ -254,6 +373,104 @@ class Repository:
     def find_run(self, run_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
         return _run(row) if row else None
+
+    def context_artifact_runs(self, ids: set[str]) -> set[str]:
+        result = set()
+        for placeholders, batch in _id_batches(ids):
+            for row in self._all(
+                "SELECT a.producing_run_id, x.run_id FROM artifacts a"
+                " LEFT JOIN run_artifact_refs x ON x.artifact_id=a.id"
+                f" WHERE a.id IN ({placeholders})",
+                batch,
+            ):
+                result.update(rid for rid in row if rid)
+        return result
+
+    def context_candidates(
+        self,
+        module_id: str | None,
+        branch_id: str | None,
+        *,
+        search: bool,
+        labels: bool = False,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream live state in stable ranking tie order, without materializing the graph."""
+        params = []
+        prefix = ""
+        scope = ""
+        if branch_id:
+            # Apply module filtering after traversal so cross-module ancestry survives.
+            prefix = (
+                "WITH RECURSIVE scope(id) AS ("
+                " SELECT run_id FROM branch_tips WHERE branch_id=?"
+                " UNION SELECT d.parent_run_id FROM scope s"
+                " JOIN run_dependencies d ON d.child_run_id=s.id) "
+            )
+            params.append(branch_id)
+            scope = " JOIN scope s ON s.id=r.id"
+        columns = (
+            "r.id, n.module_id, r.input_complete, r.execution_status, r.validity,"
+            " r.review_status, r.evidence_json"
+        )
+        if labels and not search:
+            columns += ", n.logical_name"
+        if search:
+            # The scorer joins paths with spaces. Keep only one run's paths in memory.
+            columns += (
+                ", n.logical_name, r.method, r.params_json,"
+                " (SELECT group_concat(a.relpath, ' ') FROM run_artifact_refs x"
+                " JOIN artifacts a ON a.id=x.artifact_id WHERE x.run_id=r.id) AS paths"
+            )
+        sql = prefix + f"SELECT {columns} FROM runs r{scope} JOIN nodes n ON n.id=r.node_id"
+        if module_id:
+            sql += " WHERE n.module_id=?"
+            params.append(module_id)
+        for row in self.conn.execute(sql + " ORDER BY r.created_at DESC, r.rowid", params):
+            run = dict(row)
+            evidence = run.pop("evidence_json")
+            run["evidence"] = {} if evidence == "{}" else loads(evidence)
+            if search:
+                run["params"] = loads(run.pop("params_json"))
+            yield run
+
+    def context_page(self, ids: set[str], *, params: bool) -> dict[str, dict]:
+        fields = ", r.params_json" if params else ""
+        result = {}
+        for placeholders, batch in _id_batches(ids):
+            for row in self._all(
+                "SELECT r.id, r.node_id, r.version, r.method, r.input_complete,"
+                " r.started_at, r.ended_at, r.execution_status, r.validation_status,"
+                " r.validity, r.review_status, r.invalidation_reason, n.logical_name,"
+                f" m.name AS module{fields} FROM runs r JOIN nodes n ON n.id=r.node_id"
+                f" JOIN modules m ON m.id=n.module_id WHERE r.id IN ({placeholders})",
+                batch,
+            ):
+                run = dict(row)
+                run["input_complete"] = bool(run["input_complete"])
+                if params:
+                    run["params"] = loads(run.pop("params_json"))
+                result[run["id"]] = run
+        return result
+
+    def context_states(self, ids: set[str]) -> dict[str, dict]:
+        result = {}
+        for placeholders, batch in _id_batches(ids):
+            for row in self._all(
+                "SELECT id, execution_status, validity, review_status, evidence_json"
+                f" FROM runs WHERE id IN ({placeholders})",
+                batch,
+            ):
+                run = dict(row)
+                run["evidence"] = loads(run.pop("evidence_json"))
+                result[run["id"]] = run
+        return result
+
+    def run_ids_with_prefix(self, prefix: str) -> list[str]:
+        # Preserve case-sensitive, literal startswith semantics (including % and _).
+        rows = self._all(
+            "SELECT id FROM runs WHERE instr(id, ?) = 1 ORDER BY created_at", (prefix,)
+        )
+        return [row["id"] for row in rows]
 
     def runs(self, *, node_id: str | None = None, ids: list[str] | None = None) -> list[dict[str, Any]]:
         if ids is not None:
@@ -301,9 +518,118 @@ class Repository:
             (parent_run_id, child_run_id, role),
         )
 
+    def version_summaries(self, node_id: str) -> list[dict]:
+        rows = self._all(
+            "SELECT id, version, execution_status, validation_status, review_status,"
+            " validity, created_at, input_complete FROM runs WHERE node_id=? ORDER BY version",
+            (node_id,),
+        )
+        return [{**dict(r), "input_complete": bool(r["input_complete"])} for r in rows]
+
+    def version_parents(self, node_id: str) -> dict[str, list[tuple[str, str]]]:
+        rows = self._all(
+            "SELECT d.child_run_id, d.parent_run_id, d.role FROM run_dependencies d"
+            " JOIN runs r ON d.child_run_id=r.id WHERE r.node_id=?"
+            " ORDER BY d.child_run_id, d.parent_run_id, d.role",
+            (node_id,),
+        )
+        result = {}
+        for row in rows:
+            result.setdefault(row["child_run_id"], []).append((row["parent_run_id"], row["role"]))
+        return result
+
+    def dependency_revisions(self, node_id: str | None = None) -> dict[str, dict]:
+        sql = (
+            "SELECT e.target_id, e.reason, e.payload_json FROM events e "
+            "JOIN runs r ON r.id=e.target_id WHERE e.action='dependency_revised'"
+        )
+        rows = self._all(sql + " AND r.node_id=?", (node_id,)) if node_id else self._all(sql)
+        return {
+            r["target_id"]: {"reason": r["reason"], **loads(r["payload_json"], {})} for r in rows
+        }
+
+    def impact_bindings(self, paths: set[str]) -> list[dict]:
+        result = []
+        for marks, batch in _id_batches(paths):
+            rows = self._all(
+                "SELECT a.relpath, a.producing_run_id, x.run_id, x.role "
+                "FROM artifacts a LEFT JOIN run_artifact_refs x ON a.id=x.artifact_id "
+                f"WHERE a.relpath IN ({marks}) AND a.storage_status IN ('present','missing')",
+                batch,
+            )
+            result.extend(dict(r) for r in rows)
+        return result
+
+    def unlinked_inputs(self) -> list[dict]:
+        rows = self._all(
+            "SELECT DISTINCT x.run_id, a.producing_run_id AS parent_id "
+            "FROM run_artifact_refs x JOIN artifacts a ON x.artifact_id=a.id "
+            "WHERE x.role='input' AND a.producing_run_id IS NOT NULL AND NOT EXISTS "
+            "(SELECT 1 FROM run_dependencies d WHERE d.child_run_id=x.run_id "
+            "AND d.parent_run_id=a.producing_run_id)"
+        )
+        return [dict(row) for row in rows]
+
+    def interrupted_plan_ids(self) -> list[str]:
+        return [
+            r[0]
+            for r in self._all(
+                "SELECT id FROM operation_plans WHERE status IN ('applying','failed','partial') ORDER BY id"
+            )
+        ]
+
+    def checkpoint_changes(self, checkpoint_id: str) -> dict | None:
+        saved = self._one(
+            "SELECT revision FROM events WHERE target_type='checkpoint' AND target_id=? "
+            "AND action='checkpoint_saved' ORDER BY rowid DESC LIMIT 1",
+            (checkpoint_id,),
+        )
+        if saved is None:
+            return None
+        rows = self._all(
+            "SELECT action, count(*) AS n FROM events WHERE revision>? GROUP BY action ORDER BY action",
+            (saved["revision"],),
+        )
+        return {"revision": saved["revision"], "actions": {r["action"]: r["n"] for r in rows}}
+
     def dependency_edges(self) -> list[tuple[str, str]]:
         rows = self._all("SELECT DISTINCT parent_run_id, child_run_id FROM run_dependencies")
         return [(r["parent_run_id"], r["child_run_id"]) for r in rows]
+
+    def adjacent_edges(self, ids: set[str], *, upstream: bool) -> set[tuple[str, str]]:
+        column = "child_run_id" if upstream else "parent_run_id"
+        edges = set()
+        for placeholders, batch in _id_batches(ids):
+            rows = self._all(
+                "SELECT parent_run_id, child_run_id FROM run_dependencies"
+                f" WHERE {column} IN ({placeholders})",
+                batch,
+            )
+            edges.update((r["parent_run_id"], r["child_run_id"]) for r in rows)
+        return edges
+
+    def graph_nodes(
+        self, *, ids: set[str] | None = None, module_id: str | None = None,
+        include_completeness: bool = False,
+    ) -> list[dict[str, Any]]:
+        extra = ", r.input_complete" if include_completeness else ""
+        sql = (
+            "SELECT r.id AS run_id, n.logical_name AS node, r.node_id,"
+            f" m.name AS module, m.id AS module_id, r.version, r.method{extra},"
+            " r.execution_status, r.validation_status, r.validity, r.review_status"
+            " FROM runs r JOIN nodes n ON n.id = r.node_id JOIN modules m ON m.id = n.module_id"
+        )
+        if ids is not None:
+            return [
+                dict(row)
+                for placeholders, batch in _id_batches(ids)
+                for row in self._all(sql + f" WHERE r.id IN ({placeholders}) ORDER BY r.id", batch)
+            ]
+        if module_id:
+            rows = self._all(sql + " WHERE m.id = ? ORDER BY r.id", (module_id,))
+        else:
+            rows = self._all(sql + " ORDER BY r.id")
+        return [dict(row) for row in rows]
 
     def dependencies_of(self, run_id: str) -> list[dict[str, Any]]:
         rows = self._all(
@@ -402,16 +728,20 @@ class Repository:
         )
 
     def refs_of_run(self, run_id: str) -> list[dict[str, Any]]:
-        rows = self._all(
-            "SELECT r.role, a.* FROM run_artifact_refs r JOIN artifacts a ON a.id = r.artifact_id"
-            " WHERE r.run_id = ? ORDER BY r.role",
-            (run_id,),
-        )
-        result = []
-        for row in rows:
-            data = _artifact(row)
-            data["ref_role"] = data.pop("role")
-            result.append(data)
+        return self.refs_for_runs({run_id}).get(run_id, [])
+
+    def refs_for_runs(self, ids: set[str]) -> dict[str, list[dict]]:
+        result: dict[str, list[dict]] = {}
+        for placeholders, batch in _id_batches(ids):
+            for row in self._all(
+                "SELECT r.run_id, r.role, a.* FROM run_artifact_refs r"
+                " JOIN artifacts a ON a.id=r.artifact_id"
+                f" WHERE r.run_id IN ({placeholders}) ORDER BY r.run_id, r.role",
+                batch,
+            ):
+                data = _artifact(row)
+                data["ref_role"] = data.pop("role")
+                result.setdefault(data.pop("run_id"), []).append(data)
         return result
 
     def refs_for_artifact(self, artifact_id: str) -> list[dict[str, Any]]:
@@ -458,6 +788,25 @@ class Repository:
         else:
             rows = self._all("SELECT * FROM branches ORDER BY name")
         return [_branch(r) for r in rows]
+
+    def branch_page(self, module_id: str | None, offset: int, limit: int) -> list[dict[str, Any]]:
+        where = "WHERE module_id = ?" if module_id else ""
+        args = (module_id, limit, offset) if module_id else (limit, offset)
+        rows = self._all(
+            f"SELECT b.*, t.run_id FROM (SELECT id, name, module_id, status FROM branches {where}"
+            " ORDER BY name LIMIT ? OFFSET ?) b LEFT JOIN branch_tips t ON t.branch_id = b.id"
+            " ORDER BY b.name, t.run_id", args,
+        )
+        branches: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row["id"] not in branches:
+                branch = dict(row)
+                branch.pop("run_id")
+                branch["tips"] = []
+                branches[row["id"]] = branch
+            if row["run_id"] is not None:
+                branches[row["id"]]["tips"].append(row["run_id"])
+        return list(branches.values())
 
     def update_branch(self, branch_id: str, **fields: Any) -> None:
         allowed = {"status", "accepted_at", "module_id"}
@@ -600,6 +949,15 @@ class Repository:
 
     # -- checkpoints ---------------------------------------------------------
     def insert_checkpoint(self, checkpoint: dict[str, Any]) -> str:
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_checkpoint_session_time "
+            "ON checkpoints(session_key, created_at)"
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_checkpoint_time ON checkpoints(created_at)")
+        self.conn.execute(
+            """CREATE INDEX IF NOT EXISTS idx_checkpoint_usage ON checkpoints(session_key)
+               WHERE instr(task_json, '"token_usage"') > 0"""
+        )
         checkpoint_id = checkpoint.get("id") or new_id()
         self.conn.execute(
             "INSERT INTO checkpoints(id, session_key, module_id, branch_id, task_json,"
@@ -616,15 +974,28 @@ class Repository:
         )
         return checkpoint_id
 
-    def checkpoint(self, checkpoint_id: str) -> dict[str, Any]:
+    def checkpoint(self, checkpoint_id: str, *, include_context: bool = False) -> dict[str, Any]:
         row = self._one("SELECT * FROM checkpoints WHERE id = ?", (checkpoint_id,))
         if row is None:
             raise NotFoundError("检查点不存在", details={"checkpoint_id": checkpoint_id})
-        return _checkpoint(row)
+        return _checkpoint(row, include_context=include_context)
+
+    def checkpoint_usage(self, session_key, module_id=None, branch_id=None):
+        sql = """SELECT task_json FROM checkpoints WHERE session_key=?
+                 AND instr(task_json, '"token_usage"') > 0"""
+        args = [session_key]
+        for column, value in (("module_id", module_id), ("branch_id", branch_id)):
+            if value is not None:
+                sql += f" AND {column}=?"
+                args.append(value)
+        for row in self.conn.execute(sql, args):
+            evidence = loads(row["task_json"]).get("evidence", {})
+            if "token_usage" in evidence:
+                yield evidence["token_usage"]
 
     def latest_checkpoint(
         self, session_key: str | None = None, *,
-        module_id: str | None = None, branch_id: str | None = None,
+        module_id: str | None = None, branch_id: str | None = None, include_context: bool = False,
     ) -> dict[str, Any] | None:
         scope = {"session_key": session_key, "module_id": module_id, "branch_id": branch_id}
         filters = {column: value for column, value in scope.items() if value is not None}
@@ -633,7 +1004,7 @@ class Repository:
             f"SELECT * FROM checkpoints{where} ORDER BY created_at DESC, rowid DESC LIMIT 1",
             tuple(filters.values()),
         )
-        return _checkpoint(row) if row else None
+        return _checkpoint(row, include_context=include_context) if row else None
 
     # -- plans ---------------------------------------------------------------
     def insert_plan(self, plan: dict[str, Any]) -> str:
@@ -673,6 +1044,15 @@ class Repository:
         self.conn.execute(
             f"UPDATE operation_plans SET {assignments} WHERE id = ?", (*fields.values(), plan_id)
         )
+
+    def pending_plan_headers(self) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in self._all(
+                "SELECT id,kind,status FROM operation_plans "
+                "WHERE status IN ('prepared','applying','failed','partial') ORDER BY created_at DESC"
+            )
+        ]
 
     def plans(self, *, status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
         clauses, params = [], []

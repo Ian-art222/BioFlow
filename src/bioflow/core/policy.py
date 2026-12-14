@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 from importlib import resources
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -88,6 +88,7 @@ class ProjectSection(_Section):
     name: str = "untitled-project"
     language: str = "zh-CN"
     profile: str | None = None
+    write_lock_timeout_s: int = Field(5, ge=1, le=300, strict=True)
 
 
 class DirectoriesSection(_Section):
@@ -98,6 +99,24 @@ class DirectoriesSection(_Section):
     result: str = "4.Result"
     protected: list[str] = Field(default_factory=lambda: ["Database"])
     auto_create_top_level_modules: bool = False
+    source_root: str | None = None
+
+    @field_validator("source_root")
+    @classmethod
+    def _source_root(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if (
+            not value.startswith("/")
+            or value.startswith("//")
+            or value == "/"
+            or "\\" in value
+            or not value.isprintable()
+            or ".." in PurePosixPath(value).parts
+            or PurePosixPath(value).as_posix() != value
+        ):
+            raise ValueError("source_root 需要规范的原项目绝对目录，不允许根目录、点段或尾部斜杠")
+        return value
 
     @field_validator("database", "script", "figure", "table", "result")
     @classmethod
@@ -119,6 +138,8 @@ class DocumentsSection(_Section):
     # 而不是让程序猜测。默认值与内置模板一致。
     progress_summary_heading: str = "进度模块速览"
     progress_records_heading: str = "模块分析记录"
+    progress_module_level: Literal[2, 3] = 2
+    parameters_module_level: Literal[2, 3] = 2
     auto_update_progress: bool = False
     auto_record_confirmed_parameter_events: bool = True
 

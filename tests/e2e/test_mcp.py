@@ -117,9 +117,16 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                 names = {tool.name for tool in tools.tools}
                 assert {
                     "get_project_status",
+                    "scan_project",
+                    "get_dashboard",
+                    "get_handoff",
+                    "get_project_health",
+                    "get_file_impact",
                     "get_context",
                     "get_checkpoint",
                     "preview_invalidation",
+                    "inspect_documents",
+                    "preview_parameters",
                     "invalidate_node",
                 } <= names
                 assert not any("purge" in name or "delete" in name for name in names)
@@ -132,10 +139,24 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                 workspace = _decode(await client.call_tool("open_project", {"branch": "trial"}))
                 assert workspace["data"]["context"]["project_summary"]["branch"]["name"] == "trial"
 
+                lean = _decode(await client.call_tool("open_project", {"branch": "trial", "detail": "index"}))
+                assert lean["data"]["context"]["artifacts_checked"] is False
+                listed = _decode(await client.call_tool("get_context", {"detail": "index", "top_k": 1}))
+                assert listed["data"]["next_cursor"] and "current_artifacts" not in listed["data"]
+                summary = _decode(await client.call_tool("get_dashboard", {}))
+                assert summary["ok"] and summary["data"]["counts"]["runs"] == 5
+                impact = _decode(await client.call_tool("get_file_impact", {"limit": 1}))
+                assert impact["ok"] and len(impact["data"]["items"]) == 1
+                preview = _decode(await client.call_tool("scan_project", {"limit": 1}))
+                assert preview["ok"] and preview["data"]["next_offset"] == 1
                 result = await client.call_tool("get_project_status", {})
                 payload = _decode(result)
                 assert payload["ok"] is True
 
+                tracked = _decode(await client.call_tool("get_context", {"since": "start"}))["data"]
+                refresh = {"since": tracked["token"]}
+                same = _decode(await client.call_tool("get_context", refresh))
+                assert same["data"]["kind"] == "unchanged"
                 compact_result = await client.call_tool("get_context", {"query": "QC"})
                 compact_context = _decode(compact_result)["data"]
                 full_context = _decode(await client.call_tool(
@@ -150,6 +171,15 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                     a["artifact_id"] for a in full_context["current_artifacts"]
                 ]
                 assert "\n" not in compact_result.content[0].text
+
+                first = _decode(await client.call_tool(
+                    "get_context", {"detail": "summary", "top_k": 1}
+                ))["data"]
+                second = _decode(await client.call_tool(
+                    "get_context", {"detail": "summary", "top_k": 1, "cursor": first["next_cursor"]}
+                ))["data"]
+                assert first["current_runs"][0]["run_id"] != second["current_runs"][0]["run_id"]
+                assert "params" not in second["current_runs"][0]
 
                 forged = await client.call_tool(
                     "invalidate_node", {"approved_plan_token": "nope"}
@@ -169,6 +199,9 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                 }}))
                 assert saved["ok"]
                 assert saved["data"]["task"]["run_ids"] == [run_id]
+                delta = _decode(await client.call_tool("get_context", refresh))["data"]
+                assert delta["kind"] == "delta" and delta["set"]["checkpoint"]["id"] == saved["data"]["id"]
+                assert "current_runs" not in delta.get("rows", {})
                 assert "evidence" not in saved["data"]["task"]
                 other = _decode(await client.call_tool("save_checkpoint", {"checkpoint_spec": {
                     "task": "Clustering handoff", "session_key": "cluster", "module_id": module_cluster,
@@ -178,6 +211,11 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as client:
                 await client.initialize()
+                health = _decode(await client.call_tool("get_project_health", {"limit": 1}))
+                assert health["ok"] and len(health["data"]["issues"]) == 1
+                brief = _decode(await client.call_tool("get_handoff", {"session_key":"qc"}))
+                assert brief["ok"] and brief["data"]["checkpoint"]["next_steps"] == ["Finish QC"]
+                assert brief["data"]["focus"][0]["run_id"] == run_id
                 replay = _decode(await client.call_tool("register_analysis", register))
                 assert replay["data"]["replayed"]
                 assert replay["data"]["run"]["id"] == run_id
