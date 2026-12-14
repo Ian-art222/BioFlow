@@ -1,53 +1,87 @@
 # BioFlow 1.0.7
 
-面向 Codex 等 AI Agent 的本地生信项目管理工具。Agent 通过 MCP（stdio）查询上下文、登记分析、比较分支和交接任务。
-运行版本、依赖和成果溯源保存在项目内，本地 CLI 提供初始化、维护和用户授权入口。
+BioFlow 在本地管理生信项目的运行版本、依赖、成果和任务检查点。可以直接使用命令行，也可以通过 MCP 接入 Codex 等客户端，让新会话接续上次的任务。
 
-> 权威需求与技术设计：`docs/PRD.md`、`docs/TDD.md`。本 README 只描述如何安装和使用。
-
-## 它解决什么问题
-
-长周期组学项目跨越多个会话和 AI 客户端，聊天记录会被压缩、丢失或混入已被否定的结论。
-BioFlow 把"科研状态"从聊天记录里拿出来，落到项目内的 SQLite：
-
-| 事情 | 做法 |
-|---|---|
-| 一个 QC 对象产生 Harmony / CCA / RPCA 多条探索路径 | 命名分支（branch），各自保留闭包 |
-| 上游方法被证伪 | 级联失效：只标记该运行及其传递性后代，独立分支不受影响 |
-| 想放弃某条分支、又不误删共享数据 | 逻辑剪枝（不删文件）+ 冲突检测；归档需单独预览与确认 |
-| 新会话不知道当前进展 | `context` 只返回 `valid` 且未被拒绝的结论，并给出来源与告警 |
-| AI 想"记得"某事就改结论 | 状态变更必须走 `preview → plan → apply`；正式文档只能由用户显式更新 |
-
-不做的事：不实现 Seurat/DESeq2/WGBS 等算法，不跑分析、不替你选方法，不联网、不上传数据，
-也不替代 Snakemake/Nextflow/Slurm。
+[下载 v1.0.7 正式版](https://github.com/Ian-art222/BioFlow/releases/tag/v1.0.7) · [安装](#安装) · [创建项目空间](#创建项目空间) · [使用教程](#使用项目空间) · [接入 MCP](#mcp-接入) · [命令速查](#命令速查)
 
 ## 安装
 
-已有本地发行包时，可在装好依赖的 Python 3.11 或 3.12 环境运行
-`python -m pip install --no-index --no-deps dist/bioflow-1.0.7-py3-none-any.whl`。
-用 `bioflow --version` 核对版本。源码安装方式如下。
+以下命令适用于 Linux Bash。BioFlow v1.0.7 已在 Python 3.11 和 3.12 上通过测试。使用本地 CLI 无需 GitHub 账号或 API Key。
+
+### 下载并校验 v1.0.7
+
+可直接下载 [wheel 安装包](https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7/bioflow-1.0.7-py3-none-any.whl)、[源码发行包](https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7/bioflow-1.0.7.tar.gz) 和 [SHA-256 清单](https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7/SHA256SUMS-1.0.7)，也可以运行下面的命令。校验清单包含这两个发行包。
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install .
-# 需要 MCP 适配层时：
-pip install '.[mcp]'
-# 需要深度图表/表格校验时（Pillow、openpyxl、PyMuPDF）：
-pip install '.[validation]'
+mkdir -p "$HOME/Downloads/bioflow-1.0.7"
+cd "$HOME/Downloads/bioflow-1.0.7"
+base="https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7"
+curl -fL -O "$base/bioflow-1.0.7-py3-none-any.whl"
+curl -fL -O "$base/bioflow-1.0.7.tar.gz"
+curl -fL -O "$base/SHA256SUMS-1.0.7"
+sha256sum -c SHA256SUMS-1.0.7
 ```
 
-要求 Python 3.11+（在 Linux 上为目标环境，Windows 仅用于开发验证）。无任何 API Key。
+两项校验都通过后再安装。手动下载时，请在文件所在目录运行校验命令。GitHub 自动生成的 `Source code` 压缩包不在这份清单中。
 
-## 创建通用生信项目
+### 安装并验证
 
-在已安装 BioFlow 的环境中，每个项目单独运行一次初始化。用绝对路径指定目标，目录名可以包含中文和空格。
+在下载目录中创建独立的 Python 环境，多个项目可以共用它。首次安装时，pip 会下载缺少的依赖。
+
+```bash
+python3 -m venv "$HOME/.venvs/bioflow-1.0.7"
+source "$HOME/.venvs/bioflow-1.0.7/bin/activate"
+python -m pip install ./bioflow-1.0.7-py3-none-any.whl
+bioflow --version
+```
+
+预期输出为 `bioflow 1.0.7`。如果创建环境时提示缺少 `ensurepip`，请使用带有 `venv` 和 `ensurepip` 的 Python 解释器，或先安装系统中与 Python 版本匹配的 venv 组件。
+
+<details>
+<summary>可选功能、源码安装与离线安装</summary>
+
+在已激活的环境中，按需选择下列命令。只用 CLI 管理工作区时，安装基础版即可。
+
+```bash
+# 需要 MCP 服务
+python -m pip install './bioflow-1.0.7-py3-none-any.whl[mcp]'
+
+# 同时需要 MCP 和图表、表格深度校验
+python -m pip install './bioflow-1.0.7-py3-none-any.whl[mcp,validation]'
+
+# 从源码发行包安装同一版本
+python -m pip install ./bioflow-1.0.7.tar.gz
+```
+
+离线环境若已备齐所有运行依赖，可执行 `python -m pip install --no-index --no-deps ./bioflow-1.0.7-py3-none-any.whl`，再用 `python -m pip check` 检查依赖。
+
+</details>
+
+<a id="创建通用生信项目"></a>
+
+## 创建项目空间
+
+| 需求 | 在目标目录使用的命令 | 效果 |
+|---|---|---|
+| 只预览完整布局 | `bioflow init --workspace --dry-run` | 列出拟创建的路径和冲突，不写入文件 |
+| 创建完整项目空间 | `bioflow init --workspace` | 创建配置、状态库、项目规则、程序副本、技能和数据目录 |
+| 轻量接入已有项目 | `bioflow init` | 只创建 `bioflow.yaml` 和 `.bioflow/`，保留现有目录布局 |
+
+下面以新项目 `$HOME/Projects/项目A` 为例，命令可在任意目录执行。请把示例路径换成自己的项目路径，保留双引号以支持中文和空格。
 
 ```bash
 project="$HOME/Projects/项目A"
 bioflow --project "$project" init --workspace --dry-run
+```
+
+核对预览中的目标路径，确认没有冲突后，在同一终端创建工作区并检查状态。
+
+```bash
 bioflow --project "$project" init --workspace
 python "$project/BioFlow" status
 ```
+
+新项目显示“尚无已登记模块”是正常的。正式进度和参数文档需按项目实际情况维护，首次查看时可能标为“缺失”。
 
 ```text
 项目A/
@@ -65,11 +99,76 @@ python "$project/BioFlow" status
 └── .gitignore               新建时忽略 Database 和 .bioflow
 ```
 
-- 每个新项目用初始化命令生成独立项目 ID，不要复制另一个项目的 .bioflow。移动同一个项目时将隐藏目录一起移动。
-- 只建立空数据目录，不扫描或复制原始数据。一级分析模块由用户按需建立。正式进度和参数文档沿用已有文件，不生成假记录。
-- 已有项目也可补齐布局。保留已有规则、同名技能和 .gitignore，实际忽略规则请核对原文件。BioFlow 优先读取 `AGENTS.md`，缺失时兼容 `agent.md`。仅有旧文件时，补齐布局会保留它，避免默认规则遮住原有约束。详见[旧项目迁移](docs/INTEGRATIONS.md#旧项目迁移)。
-- BioFlow 是当前版本的可运行程序副本，未包含 Git 历史、Python 解释器或第三方依赖。各项目可共用 Python 环境。安装依赖见上文，MCP 需要 mcp 可选依赖。初始化不联网，不跟踪远端更新。程序目录冲突时停止。已有副本可用 [workspace upgrade 离线升级](docs/INTEGRATIONS.md#离线升级工作区程序)。
-- [项目本地 MCP 和技能入口](docs/INTEGRATIONS.md#使用项目内的-bioflow)介绍如何绑定目标项目。
+完整工作区会自动创建 `Database/` 下的五个空目录。可按目录说明放置数据，初始化不会扫描、复制或移动原始文件。新建的 `.gitignore` 会忽略 `Database/` 和 `.bioflow/`。已有的 `.gitignore` 会保留，请自行核对忽略规则。
+
+每个新项目应单独初始化以生成独立项目 ID。搬迁同一项目时，请连同隐藏目录一起移动。已有项目可先[扫描现有目录](#扫描已有项目并辅助登记)，再[轻量初始化](#在已有项目中轻量初始化)或用 `init --workspace` 补齐布局。已有规则和同名技能会保留，详见[旧项目迁移](docs/INTEGRATIONS.md#旧项目迁移)。
+
+## 使用项目空间
+
+以下步骤沿用刚创建的项目，使用空目录演示从登记模块到跨会话接续的过程。无需下载科研数据。
+
+### 登记第一个模块
+
+在项目根目录中创建一级目录，登记后再生成标准子目录。已有同名目录时可以跳过 `mkdir`。
+
+```bash
+cd "$HOME/Projects/项目A"
+mkdir -p "1.数据质控"
+bioflow module register "1.数据质控"
+bioflow module prepare "1.数据质控"
+bioflow module list
+```
+
+列表中应出现 `1.数据质控`。该模块下的 `1.Script/`、`2.Figure/`、`3.Table/`、`4.Result/` 分别用于脚本、图、表和结果。此时运行数为 0，登记模块不会执行分析。
+
+### 保存任务进度
+
+在同一目录执行以下命令。检查点记录已完成事项和下一步，供后续会话读取，不会改写正式进度文档。
+
+```bash
+bioflow checkpoint save --spec - <<'JSON'
+{
+  "session_key": "qc-review",
+  "task": "核对数据质控模块",
+  "completed_steps": ["已登记 1.数据质控，已创建四个标准子目录"],
+  "next_steps": ["核对样本信息表是否齐全"]
+}
+JSON
+```
+
+### 在新终端继续
+
+重新激活环境并进入项目目录。无需重复初始化。同一任务沿用原来的 `session_key`，并行任务请使用不同的键。
+
+```bash
+source "$HOME/.venvs/bioflow-1.0.7/bin/activate"
+cd "$HOME/Projects/项目A"
+bioflow status
+bioflow checkpoint memory --session-key qc-review
+bioflow handoff --session-key qc-review
+```
+
+`status` 用于确认项目和模块，`checkpoint memory` 返回压缩后的任务记忆，`handoff` 汇总待办与项目变化。示例中应能看到下一步“核对样本信息表是否齐全”。要查看完整记录，可运行 `bioflow checkpoint show --session-key qc-review`。
+
+**切换项目**时，可以在任意目录运行 `bioflow --project "$HOME/Projects/项目A" status`。要固定使用项目创建时的程序版本，运行 `python "$HOME/Projects/项目A/BioFlow" status`。项目内的副本需要 Python 环境和依赖，升级外部 CLI 不会自动替换它。参见[离线升级与回滚](docs/INTEGRATIONS.md#离线升级工作区程序)。
+
+**接入 Codex** 时，在客户端配置中使用已安装 MCP 依赖的 Python 和项目内的 `BioFlow/` 路径。参见[项目本地 MCP 和技能入口](docs/INTEGRATIONS.md#使用项目内的-bioflow)与[自动恢复检查点](docs/INTEGRATIONS.md#codex-自动-hooks)。
+
+## 它解决什么问题
+
+长周期组学项目跨越多个会话和 AI 客户端，聊天记录会被压缩、丢失或混入已被否定的结论。
+BioFlow 把"科研状态"从聊天记录里拿出来，落到项目内的 SQLite：
+
+| 事情 | 做法 |
+|---|---|
+| 一个 QC 对象产生 Harmony / CCA / RPCA 多条探索路径 | 命名分支（branch），各自保留闭包 |
+| 上游方法被证伪 | 级联失效：只标记该运行及其传递性后代，独立分支不受影响 |
+| 想放弃某条分支、又不误删共享数据 | 逻辑剪枝（不删文件）+ 冲突检测；归档需单独预览与确认 |
+| 新会话不知道当前进展 | `context` 只返回 `valid` 且未被拒绝的结论，并给出来源与告警 |
+| AI 想"记得"某事就改结论 | 高风险变更需经预览、计划和确认，正式文档按用户明确要求更新 |
+
+不做的事：不实现 Seurat/DESeq2/WGBS 等算法，不跑分析、不替你选方法，不联网、不上传数据，
+也不替代 Snakemake/Nextflow/Slurm。
 
 ## 扫描已有项目并辅助登记
 
@@ -173,6 +272,7 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 | 命令 | 说明 |
 |---|---|
 | `bioflow init [--dry-run]` | 初始化/预览；不覆盖既有配置 |
+| `bioflow init --workspace [--dry-run]` | 创建或预览完整项目空间，含五个数据子目录 |
 | `bioflow census -m 历史模块` | 流式统计目录、文件、脚本数量和字节数，只读文件元数据 |
 | `bioflow workspace rollback <升级计划ID> --dry-run` | 复核程序与备份。用 `--prepare` 生成独立回滚计划 |
 | `bioflow workspace upgrade --dry-run` | 比较当前安装与工作区程序。用 `--prepare` 生成升级计划，核对后用 `plan apply` 应用并保留备份 |
@@ -206,7 +306,6 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 | `bioflow doctor` | 数据库、路径、计划与文件操作一致性诊断 |
 | `bioflow recover [--apply]` | 扫描/修补归档中断等可证明一致的状态 |
 | `bioflow backup --to <file>` | 备份状态数据库 |
-| `bioflow gc` | 只报告已归档对象；V0.1 不物理删除 |
 | `bioflow mcp` | 启动 stdio MCP 服务 |
 
 全局参数：`--project <绝对路径>`、`--json`、`--version`。`--project` 和 `--json` 写在子命令之前或之后都可以
@@ -440,7 +539,7 @@ Agent 把说明交给用户。用户核对并签发一次性令牌后，Agent �
 
 ## 版本状态（1.0.7）
 
-本地发行包保留 schema v4。新版包含 CLI、MCP、便携工作区、离线审核页、任务记忆和增量缓存。
+[v1.0.7 正式版](https://github.com/Ian-art222/BioFlow/releases/tag/v1.0.7) 保留 schema v4。新版包含 CLI、MCP、便携工作区、离线审核页、任务记忆和增量缓存。
 `index warm --incremental` 支持按变更运行和新增依赖边更新图。详见[变更记录](CHANGELOG.md)。
 
 - P0（FR-01 ~ FR-17）：全部完成。
@@ -458,7 +557,7 @@ Agent 把说明交给用户。用户核对并签发一次性令牌后，Agent �
 已在实际 Codex 宿主中核对检查点恢复，并在单机 XFS 上验证 Open MPI 多进程。
 Codex 原生命令 Hook 支持自动登记用量与恢复检查点。多条运行的可见状态完全相同时，Hook 只附带一次共享状态。见[配置与离线验证](docs/INTEGRATIONS.md#codex-自动-hooks)。
 跨主机 HPC/NFS 仍待现场验证，已有[本地故障模拟](docs/REAL_PROJECT_VALIDATION.md#本地共享存储故障模拟)。
-发布前检查见 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)。
+构建时的验收记录见[发布清单](docs/RELEASE_CHECKLIST.md)。
 真实项目只读验收：`python scripts/readonly_acceptance.py --extended --project <只读副本>`，
 说明见 [docs/REAL_PROJECT_VALIDATION.md](docs/REAL_PROJECT_VALIDATION.md)。
 
@@ -470,9 +569,9 @@ pytest -q
 ruff check src tests
 ```
 
-当前阶段、测试证据与设计取舍见 `docs/DEVELOPMENT.md`、`docs/DESIGN_DECISIONS.md`。
+项目需求、技术设计、测试证据与设计取舍见 [PRD](docs/PRD.md)、[TDD](docs/TDD.md)、[开发记录](docs/DEVELOPMENT.md)和[设计决策](docs/DESIGN_DECISIONS.md)。
 示例（合成数据）：`examples/synthetic_scRNAseq/`。
 
 ## 许可
 
-MIT（发布前由项目所有者最终确认）。
+[MIT License](LICENSE)。
