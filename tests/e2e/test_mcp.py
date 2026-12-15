@@ -6,8 +6,13 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
+from bioflow.core.errors import ValidationFailure
+from bioflow.core.models import CheckpointSpec, FinishSpec, RunSpec
 from bioflow.mcp import tools as mcp_tools
 from bioflow.services import branches as branches_service
+from bioflow.services import checkpoints
 from bioflow.services import nodes as nodes_service
 from bioflow.services import plans as plans_service
 
@@ -70,9 +75,9 @@ def test_token_applies_change(project_root: Path, session, qc_chain) -> None:
     assert again["ok"] is False
 
 
-def test_accept_and_prune_tokens(project_root: Path, session, qc_chain) -> None:
-    branches_service.create_branch(session, name="cluster", tips=[qc_chain["cluster"]])
-    branches_service.create_branch(session, name="deg", tips=[qc_chain["deg"]])
+def test_accept_and_prune_tokens(project_root: Path, session, live_chain) -> None:
+    branches_service.create_branch(session, name="cluster", tips=[live_chain["cluster"]])
+    branches_service.create_branch(session, name="deg", tips=[live_chain["deg"]])
     prepared = branches_service.prepare_accept(session, "cluster")
     token = plans_service.approve_plan(session, prepared["plan"]["id"])
     accepted = mcp_tools.accept_branch(project_root, token["token"])
@@ -95,7 +100,6 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
     from mcp.client.stdio import stdio_client
 
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
     env["PYTHONIOENCODING"] = "utf-8"
     params = StdioServerParameters(
         command=sys.executable,
@@ -135,7 +139,8 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                 branch = _decode(await client.call_tool("create_branch", {
                     "name": "trial", "tips": [qc_chain["cluster"]],
                 }))
-                assert branch["ok"], branch
+                assert branch["error"]["code"] == "approval_required"
+                branches_service.create_branch(session, name="trial", tips=[qc_chain["cluster"]])
                 workspace = _decode(await client.call_tool("open_project", {"branch": "trial"}))
                 assert workspace["data"]["context"]["project_summary"]["branch"]["name"] == "trial"
 
@@ -186,27 +191,29 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                 )
                 assert _decode(forged)["ok"] is False
 
-                registered = _decode(await client.call_tool("register_analysis", register))
-                assert registered["ok"]
-                run_id = registered["data"]["run"]["id"]
+                denied = await client.call_tool("register_analysis", register)
+                assert denied.is_error and _decode(denied)["error"]["code"] == "approval_required"
+                spec = RunSpec(**register["run_spec"])
+                run_id = nodes_service.register_run(session, register["node_id"], spec)["run"]["id"]
                 invalid_finish = _decode(await client.call_tool(
                     "finish_analysis", {"run_id": run_id, "finish_spec": {"exit_code": 1}}
                 ))
-                assert invalid_finish["error"]["code"] == "validation_failed"
-                saved = _decode(await client.call_tool("save_checkpoint", {"checkpoint_spec": {
-                    "task": "QC handoff", "session_key": "qc", "module_id": module_qc,
-                    "run_ids": [run_id], "next_steps": ["Finish QC"],
-                }}))
-                assert saved["ok"]
-                assert saved["data"]["task"]["run_ids"] == [run_id]
+                assert invalid_finish["error"]["code"] == "approval_required"
+                with pytest.raises(ValidationFailure):
+                    nodes_service.finish_run(session, run_id, FinishSpec(exit_code=1))
+                checkpoint = {"task": "QC handoff", "session_key": "qc", "module_id": module_qc,
+                              "run_ids": [run_id], "next_steps": ["Finish QC"]}
+                denied = await client.call_tool("save_checkpoint", {"checkpoint_spec":checkpoint})
+                assert denied.is_error and _decode(denied)["error"]["code"] == "approval_required"
+                saved = checkpoints.save_checkpoint(session, CheckpointSpec(**checkpoint))
+                assert saved["task"]["run_ids"] == [run_id]
                 delta = _decode(await client.call_tool("get_context", refresh))["data"]
-                assert delta["kind"] == "delta" and delta["set"]["checkpoint"]["id"] == saved["data"]["id"]
+                assert delta["kind"] == "delta" and delta["set"]["checkpoint"]["id"] == saved["id"]
                 assert "current_runs" not in delta.get("rows", {})
-                assert "evidence" not in saved["data"]["task"]
-                other = _decode(await client.call_tool("save_checkpoint", {"checkpoint_spec": {
-                    "task": "Clustering handoff", "session_key": "cluster", "module_id": module_cluster,
-                }}))
-                assert other["ok"]
+                assert "evidence" not in str(denied.structured_content)
+                assert saved["task"]["evidence"] == {}
+                checkpoints.save_checkpoint(session, CheckpointSpec(
+                    task="Clustering handoff", session_key="cluster", module_id=module_cluster))
 
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as client:
@@ -216,13 +223,13 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                 brief = _decode(await client.call_tool("get_handoff", {"session_key":"qc"}))
                 assert brief["ok"] and brief["data"]["checkpoint"]["next_steps"] == ["Finish QC"]
                 assert brief["data"]["focus"][0]["run_id"] == run_id
-                replay = _decode(await client.call_tool("register_analysis", register))
-                assert replay["data"]["replayed"]
-                assert replay["data"]["run"]["id"] == run_id
+                replay = nodes_service.register_run(session, register["node_id"], spec)
+                assert replay["replayed"]
+                assert replay["run"]["id"] == run_id
                 restored = _decode(await client.call_tool(
                     "get_checkpoint", {"session_key": "qc", "module_id": module_qc}
                 ))
-                assert restored["data"]["checkpoint"]["id"] == saved["data"]["id"]
+                assert restored["data"]["checkpoint"]["id"] == saved["id"]
                 assert restored["data"]["task"]["next_steps"] == ["Finish QC"]
                 assert restored["data"]["runs"][0]["usable"] is False
                 wrong_scope = _decode(await client.call_tool(
@@ -233,11 +240,13 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                     "run_id": run_id,
                     "finish_spec": {"exit_code": 0, "idempotency_key": "qc-finish-e2e"},
                 }
-                finished = _decode(await client.call_tool("finish_analysis", finish))["data"]
+                assert (await client.call_tool("finish_analysis", finish)).is_error
+                finish_spec = FinishSpec(**finish["finish_spec"])
+                finished = mcp_tools._run_receipt(nodes_service.finish_run(session, run_id, finish_spec))
                 assert finished["run"]["execution_status"] == "succeeded"
                 assert finished["run"]["exit_code"] == 0
                 assert "env" not in finished["run"]
-                full = _decode(await client.call_tool("finish_analysis", {**finish, "detail": "full"}))["data"]
+                full = nodes_service.finish_run(session, run_id, finish_spec)
                 assert full["replayed"]
                 assert full["run"]["evidence"]["exit_code"] == 0
                 result = _decode(await client.call_tool(
@@ -245,7 +254,7 @@ def test_stdio_handshake_lists_tools(project_root: Path, session, qc_chain) -> N
                     {"query": "QC retry", "module_id": module_qc, "review_status": "exploratory"},
                 ))
                 assert [run["run_id"] for run in result["data"]["current_runs"]] == [run_id]
-                assert result["data"]["checkpoint"]["id"] == saved["data"]["id"]
+                assert result["data"]["checkpoint"]["id"] == saved["id"]
                 unmatched = _decode(await client.call_tool("get_context", {"query": "absent-e2e"}))
                 assert unmatched["data"]["current_runs"] == []
 

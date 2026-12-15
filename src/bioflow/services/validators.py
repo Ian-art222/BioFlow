@@ -21,8 +21,8 @@ import subprocess
 from pathlib import PurePosixPath
 from typing import Any
 
-from ..core.fingerprints import fingerprint_matches
 from ..runtime import Session
+from .artifacts import artifact_availability
 
 SCRIPT_NAME = re.compile(r"^\d+\.[Ss]cript-[\w\u4e00-\u9fff\-\.]+\.(R|r|py|sh)$")
 FIGURE_DIR = re.compile(r"^(Figure S?\d+)\. .+")
@@ -119,7 +119,7 @@ def validate_outputs(
                 )
             )
             continue
-        if artifact["fingerprint"] and not fingerprint_matches(artifact["fingerprint"], path):
+        if artifact["fingerprint"] and artifact_availability(session.root, artifact)[1] is not None:
             checks.append(
                 _check(
                     "artifact_fingerprint",
@@ -313,7 +313,9 @@ def _check_script_syntax(
                     "invisible(parse(file=Sys.getenv('BIOFLOW_R_FILE')))",
                 ],
                 capture_output=True,
-                text=True,
+                # R can truncate a diagnostic inside a multibyte path.
+                encoding="utf-8",
+                errors="replace",
                 timeout=20,
                 cwd=session.root,
                 env=env,

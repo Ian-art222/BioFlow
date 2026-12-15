@@ -2,7 +2,6 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -34,7 +33,7 @@ def test_separate_process_warms_without_changing_read_results(session, qc_chain,
             "index",
             "warm",
         ],
-        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
+        env=dict(os.environ),
     )
     assert set(json.loads(result)["data"]["stored"]) == {
         "graph",

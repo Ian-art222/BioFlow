@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BioFlow · 项目总览</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <strong class="brand"><svg viewBox="0 0 30 30" width="28" height="28" aria-hidden="true"><path d="M7 6v18M7 21c0-8 16-3 16-14" fill="none" stroke="currentColor" stroke-width="2.5"/><g fill="white" stroke="currentColor" stroke-width="2.5"><circle cx="7" cy="5" r="3"/><circle cx="7" cy="25" r="3"/><circle cx="23" cy="5" r="3"/></g></svg>BioFlow</strong>
+    <span id="project">本地项目</span><span class="muted" id="mode">只读</span>
+    <button id="refresh" type="button">刷新项目</button>
+  </div>
+</header>
+<main class="wrap">
+  <div class="heading"><h1>项目总览</h1><span id="observed" class="muted" role="status">正在检查项目…</span></div>
+  <p id="failure" role="alert" hidden></p>
+  <section aria-label="近期变化">
+        <h3>近期变化</h3>
+        <p id="sequence" class="muted"></p>
+        <p id="activity" role="status"></p>
+  </section>
+  <div id="content" hidden>
+    <section id="proposalReview" hidden aria-labelledby="reviewTitle">
+      <h2 id="reviewTitle">变更提案审阅</h2>
+      <p id="reviewSummary"></p>
+      <p id="reviewClaims"></p>
+      <details><summary>核对参数、指纹、风险与审阅摘要</summary><pre id="reviewData"></pre></details>
+      <p>仅登记本次审阅，不切换版本、不接受科研结论、不修改文件。</p>
+      <button id="recordReview" disabled>记录已审阅</button>
+      <p id="reviewOutcome" role="status"></p>
+    </section>
+    <section class="summary" aria-label="项目状态">
+      <p id="branches"></p><p id="totals"></p>
+    </section>
+    <div class="layout">
+      <section aria-labelledby="runTitle">
+        <div class="heading"><h2 id="runTitle">分析运行</h2><span id="scope" class="muted"></span></div>
+        <p id="empty" class="empty" hidden></p>
+        <table id="results">
+          <thead><tr><th>分析与版本</th><th>执行</th><th>审阅</th><th>续用检查</th></tr></thead>
+          <tbody id="runs"></tbody>
+        </table>
+      </section>
+      <aside aria-label="项目检查">
+        <h2>待处理事项</h2>
+        <dl id="checks"></dl>
+        <h3 id="health"></h3>
+        <ul id="issues"></ul>
+        <details><summary>观察范围</summary><p id="coverage"></p></details>
+      </aside>
+    </div>
+    <section aria-labelledby="claimTitle" id="claims">
+      <div class="heading"><h2 id="claimTitle">证据审阅</h2><span class="muted" id="claimStatus" role="status"></span></div>
+      <form id="claimFilter">
+        <input type="search" id="claimPath" aria-label="登记文件的项目相对路径" placeholder="按表格、图版或脚本的项目相对路径反查">
+        <button type="submit">查找陈述</button><button id="allClaims" type="button">全部陈述</button>
+      </form>
+      <div id="claimRows"></div>
+      <div id="claimPager" hidden><button id="olderClaims">上一页</button> <button id="moreClaims">下一页</button></div>
+    </section>
+    <section aria-labelledby="traceTitle" id="trace">
+      <div class="heading"><h2 id="traceTitle" tabindex="-1">运行追溯</h2><span class="muted" id="traceScope" role="status"></span></div>
+      <form id="filters">
+        <select id="module" aria-label="模块"><option value="">全部模块</option></select>
+        <select id="branch" aria-label="分支"><option value="">全部分支</option></select>
+        <input type="search" maxlength="160" id="query" aria-label="分析名或运行 ID" placeholder="分析名或运行 ID">
+        <button type="submit">搜索</button>
+      </form>
+      <div id="graph"></div>
+      <div id="pager" hidden><button id="prev">上一页</button><button id="next">下一页</button></div>
+      <section id="detail" hidden aria-label="运行详情"></section>
+    </section>
+  </div>
+  <noscript>请启用本地 JavaScript，或在终端运行 bioflow dashboard。</noscript>
+</main>
+</body>
+</html>

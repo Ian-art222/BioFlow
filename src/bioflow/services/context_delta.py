@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from ..core.errors import UsageError
 from ..core.ids import canonical_json, json_digest
 from .local_json import read_json
+from .task_identity import identity
 
 ROWS = {
     "current_runs": "run_id",
@@ -129,21 +130,24 @@ def _diff(old, new, page):
     return {k: v for k, v in {"set": changed, "unset": unset, "rows": rows}.items() if v}
 
 
-def owner_tag(project_id, session_key, module_id, branch_id):
+def owner_tag(project_id, session_key, module_id, branch_id, task=None):
     if not session_key or not session_key.strip():
         return None
-    return _tag([project_id, session_key, module_id, branch_id])
+    scope = [project_id, session_key, module_id, branch_id]
+    if task and task.get("task_id"):
+        scope.extend(identity(task))
+    return _tag(scope)
 
 
 def memory_owner(project_id, session_key, module_id, branch_id, task):
-    return _tag(["memory", project_id, session_key, module_id, branch_id, task.strip()])
+    return _tag(["memory", project_id, session_key, module_id, branch_id, *identity(task)])
 
 
-def export_marks(token, project_id, spec, *, memory=False):
-    owner = owner_tag(project_id, spec.session_key, spec.module_id, spec.branch_id)
+def export_marks(token, project_id, spec, task, *, memory=False):
+    owner = owner_tag(project_id, spec.session_key, spec.module_id, spec.branch_id, task)
     if memory and owner:
         owner = memory_owner(
-            project_id, spec.session_key, spec.module_id, spec.branch_id, spec.task
+            project_id, spec.session_key, spec.module_id, spec.branch_id, task
         )
     raw = baselines.touch(token)
     if not owner or raw is None or json.loads(raw).get("owner") != owner:
@@ -190,6 +194,10 @@ class Refresh:
         self.owner = owner
         self.previous = None
         task = checkpoint["task"] if checkpoint else {}
+        self.memory = memory
+        # "checkpoint" alone cannot identify the structured snapshot held by the client.
+        if since == "lost" or (since == "checkpoint" and task.get("task_id")):
+            since = "start"
         if memory:
             task = {
                 "context_token": task.get("memory_token"),
@@ -240,6 +248,39 @@ class Refresh:
         snapshot = {"kind": "snapshot", "token": token, "context": page}
         if old is not None:
             delta = {"kind": "delta", "token": token, **_diff(old, new, page)}
+            if self.memory:
+                delta["base_token"] = self.since
             if len(canonical_json(delta)) < len(canonical_json(snapshot)):
                 return delta
         return snapshot
+
+
+def merge_memory(snapshot, reply):
+    """Client-side merge for memory pages. A lost or altered base requires a snapshot."""
+    error = UsageError("任务记忆基准丢失或不匹配，请用 start 获取完整快照")
+
+    def validate(data):
+        if not isinstance(data, dict) or data.get("kind") != "snapshot":
+            raise error
+        page, token = data.get("context"), data.get("token")
+        if not isinstance(page, dict) or "checkpoint_id" not in page:
+            raise error
+        if not isinstance(token, str) or not re.fullmatch(r"1\.[0-9a-f]{20}\." + _tag(page), token):
+            raise error
+        return token
+
+    if reply.get("kind") == "snapshot":
+        validate(reply)
+        return reply
+    base = validate(snapshot)
+    if reply.get("kind") == "unchanged" and reply.get("token") == base:
+        return snapshot
+    if reply.get("kind") != "delta" or reply.get("base_token") != base:
+        raise error
+    page = {**snapshot["context"], **reply.get("set", {})}
+    for key in reply.get("unset", []):
+        page.pop(key, None)
+    result = {"kind": "snapshot", "token": reply.get("token"), "context": page}
+    if validate(result).rsplit(".", 1)[0] != base.rsplit(".", 1)[0]:
+        raise error
+    return result

@@ -19,7 +19,7 @@ from ..core.policy import load_policy
 from ..core.script_io import SUFFIXES, infer_io
 from ..runtime import CONFIG_FILE, STATE_DB, STATE_DIR, Session, find_project_root
 from . import index, inventory_watch, plans, scan_review, warm_cache
-from .artifacts import record_artifact
+from .artifacts import artifact_availability, record_artifact
 from .review_cache import Latest, cache_key
 
 _baselines = Latest("inventory")
@@ -458,6 +458,17 @@ def scan(
     )
 
 
+def _validate_batch(actions):
+    """A batch can connect multiple new runs, so validate it independently."""
+    scripts = {row["script"] for row in actions["runs"]}
+    graph = nx.DiGraph()
+    graph.add_edges_from((d["producer"], d["consumer"]) for d in actions["dependencies"])
+    if len(scripts) != len(actions["runs"]) or set(graph) - scripts:
+        raise ConflictError("批量登记存在重复或未知的运行")
+    if not nx.is_directed_acyclic_graph(graph):
+        raise ConflictError("批量登记依赖成环")
+
+
 def apply_discovery(session, repo, tx, plan):
     if plans.approval_blockers(plan, repo.revision()):
         raise ConflictError("登记计划已变化，请重新扫描")
@@ -468,6 +479,7 @@ def apply_discovery(session, repo, tx, plan):
     if {**current, "base_revision": plan["base_revision"]} != plan["plan"]:
         raise ConflictError("目录、依赖或脚本已变化，请重新扫描并核对")
     actions = current["actions"]
+    _validate_batch(actions)
     module_ids = []
     for path in actions["modules"]:
         module_ids.append(repo.insert_module(name=path, relpath=path))
@@ -580,13 +592,13 @@ def page(session, modules, section, offset, limit):
     }
 
 
-def changes(session, *, modules=None):
-    """Compare against registered files without parsing source or opening result data."""
-    result = _delta(session, modules)
+def changes(session, *, modules=None, observer=None):
+    """Compare against registered files including existing proofs for bounded text."""
+    result = _delta(session, modules, observer=observer)
     return {"changes": [dict(row) for row in result["changes"]], "counts": dict(result["counts"])}
 
 
-def _delta(session, modules):
+def _delta(session, modules, *, observer=None):
     if session is None:
         raise UsageError("增量检查需要已初始化的项目")
     selected = set(modules or ())
@@ -605,7 +617,9 @@ def _delta(session, modules):
 
     def load_baseline():
         saved = warm_cache.live(session, "inventory")
-        return saved if saved is not None else session.repo.inventory_baseline()
+        if saved is not None and all("protected" in item for item in saved.values()):
+            return saved
+        return session.repo.inventory_baseline()
 
     baseline = _baselines.read(
         session,
@@ -662,7 +676,10 @@ def _delta(session, modules):
             scope=(scope, excluded, signature),
         )
 
-    result = inventory_watch.scan(key, load, compare, _valid_name, MAX_DELTA_ENTRIES)
+    if observer is not None:
+        result = compare(load(observer))
+    else:
+        result = inventory_watch.scan(key, load, compare, _valid_name, MAX_DELTA_ENTRIES)
     if session.revision != revision:
         raise ConflictError("登记记录已变化，请重新扫描")
     return result
@@ -759,6 +776,13 @@ def _compare(session, baseline, registered, files, excluded, selected):
                 same = _script_digest(session, p, files[p]) == old["fingerprint"]["sha256"]
             except OSError as exc:
                 raise ConflictError("核对期间脚本不可读，请重试") from exc
+        elif same and old["fingerprint"].get("sha256"):
+            # Older cached inventories lack protection flags. Never infer permission.
+            _, issue = artifact_availability(session.root, {
+                "relpath": p, "storage_status": old["status"],
+                "protected": old.get("protected", True), "fingerprint": old["fingerprint"],
+            })
+            same = issue is None
         if previous != p:
             if same:
                 missing.remove(previous)

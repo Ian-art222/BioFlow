@@ -300,6 +300,8 @@ def render_impact(data: dict[str, Any]) -> None:
         via = data["via"][rid]
         source = f"经 {via[:8]}" if via else "直接关联"
         console.print(Text(f"{source}  {row['module']} / {row['node']} v{row['version']}  {rid}"))
+    for row in data.get("claims", []):
+        console.print(Text(f"需复核陈述 {row['version_id']} · 关联证据 {len(row['affected'])} 条 · 其他独立来源 {len(row['independent_support'])} 条"))
     for branch in data["branches"]:
         console.print(Text(f"涉及分支  {branch['name']}"))
 
@@ -438,9 +440,10 @@ def render_handoff(data: dict[str, Any]) -> None:
                 Text(f"  最新作业观测 {row['latest_job']['job_id']}  {row['latest_job']['status']}")
             )
     for artifact in data["artifacts"]:
+        label = "生成运行需复核" if artifact.get("review_reasons") else "可用"
         console.print(
             Text(
-                f"{artifact.get('relpath', artifact['artifact_id'])}  {artifact.get('unavailable_reason') or '可用'}"
+                f"{artifact.get('relpath', artifact['artifact_id'])}  {artifact.get('unavailable_reason') or label}"
             )
         )
     console.print(

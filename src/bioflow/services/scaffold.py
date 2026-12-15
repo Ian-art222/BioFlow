@@ -43,6 +43,9 @@ def _assets() -> dict[str, bytes]:
     for pattern in (
         "*.py",
         "storage/migrations/*.sql",
+        "web/*.html",
+        "web/*.css",
+        "web/*.js",
         "templates/*.md",
         "templates/*.html",
         "templates/*.txt",
@@ -51,7 +54,16 @@ def _assets() -> dict[str, bytes]:
     ):
         for path in package.glob(pattern):
             files[f"BioFlow/bioflow/{path.relative_to(package)}"] = path.read_bytes()
-    for folder in ("cli", "core", "mcp", "services", "storage", "storage/migrations", "templates"):
+    for folder in (
+        "cli",
+        "core",
+        "mcp",
+        "services",
+        "storage",
+        "storage/migrations",
+        "templates",
+        "web",
+    ):
         for path in (package / folder).glob("*.py"):
             files[f"BioFlow/bioflow/{folder}/{path.name}"] = path.read_bytes()
     return files

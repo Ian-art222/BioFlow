@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import sys
-from pathlib import Path
 
 import jsonschema
 import pytest
@@ -10,7 +9,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from bioflow.core.ids import canonical_json
+from bioflow.core.models import CheckpointSpec
 from bioflow.mcp.server import build_server
+from bioflow.services import checkpoints, context
 
 
 def test_catalog_is_compact_and_keeps_constraints(project_root):
@@ -33,7 +34,7 @@ def test_context_only_reuses_checkpoint_across_stdio_processes(session, qc_chain
         return StdioServerParameters(
             command=sys.executable,
             args=["-m", "bioflow.cli.main", "--project", str(session.root), "mcp", *flags],
-            env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
+            env=dict(os.environ),
         )
 
     async def call(c, name, args):
@@ -45,14 +46,12 @@ def test_context_only_reuses_checkpoint_across_stdio_processes(session, qc_chain
         async with stdio_client(params()) as streams, ClientSession(*streams) as c:
             await c.initialize()
             first = await call(c, "get_context", {**scope, "since": "start"})
-            saved = await call(
-                c,
-                "save_checkpoint",
-                {
-                    "checkpoint_spec": {"task": "follow up", "session_key": "daily"},
-                    "context_token": first["token"],
-                },
-            )
+            spec = {"task": "follow up", "session_key": "daily"}
+            denied = await c.call_tool("save_checkpoint", {"checkpoint_spec": spec, "context_token": first["token"]})
+            assert denied.is_error and not denied.structured_content["ok"]
+            local = context.get_context(session, **scope, detail="compact", since="start")
+            assert first["token"] == local["token"]
+            saved = checkpoints.save_checkpoint(session, CheckpointSpec(**spec), context_token=first["token"])
         async with stdio_client(params("--context-only")) as streams, ClientSession(*streams) as c:
             init = await c.initialize()
             tools = (await c.list_tools()).tools

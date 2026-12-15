@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
+import re
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from ..core.errors import ConflictError, SafetyError, StorageError
 from ..core.ids import json_digest
+from ..core.paths import exchange_paths as _exchange
 from ..core.paths import resolve_project_path
 from ..runtime import Session
 from . import plans, scaffold
@@ -43,14 +44,20 @@ def _inventory(program: Path) -> dict[str, str]:
                 raise SafetyError("程序目录仅允许独立普通文件", details={"path": rel})
             if path.parent.name == "__pycache__" and path.suffix == ".pyc":
                 continue
-            if rel not in {MANIFEST, "BioFlow/LICENSE", "BioFlow/VERSION"} and path.suffix not in {
-                ".py",
-                ".md",
-                ".html",
-                ".yaml",
-                ".txt",
-                ".sql",
-            }:
+            web_asset = rel in {"BioFlow/bioflow/web/app.js", "BioFlow/bioflow/web/app.css"}
+            if (
+                not web_asset
+                and rel not in {MANIFEST, "BioFlow/LICENSE", "BioFlow/VERSION"}
+                and path.suffix
+                not in {
+                    ".py",
+                    ".md",
+                    ".html",
+                    ".yaml",
+                    ".txt",
+                    ".sql",
+                }
+            ):
                 raise ConflictError("程序目录包含未管理文件", details={"path": rel})
             if path.stat().st_size > 2 * 1024 * 1024:
                 raise ConflictError("程序文件大小异常", details={"path": rel})
@@ -59,13 +66,11 @@ def _inventory(program: Path) -> dict[str, str]:
 
 
 def _version(value: str) -> tuple[int, ...]:
-    if (
-        len(value) > 64
-        or len(value.split(".")) != 3
-        or not all(n.isascii() and n.isdecimal() for n in value.split("."))
-    ):
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:rc([0-9]+))?", value)
+    if not match or len(value) > 64:
         raise ConflictError("无法识别程序版本")
-    return tuple(map(int, value.split(".")))
+    major, minor, patch, rc = match.groups()
+    return int(major), int(minor), int(patch), int(rc is None), int(rc or 0)
 
 
 def _preview(session: Session, files: dict[str, bytes]) -> dict[str, Any]:
@@ -190,18 +195,6 @@ def rollback_workspace(session, upgrade_id, *, prepare=False):
         plan=preview,
         expected_revision=revision,
     )
-
-
-def _exchange(program: Path, backup: Path) -> None:
-    """Linux renameat2(RENAME_EXCHANGE) keeps both complete trees reachable."""
-    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
-    if rename is None:
-        raise StorageError("当前平台不支持目录原子交换，原程序保持不变")
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    at_fdcwd, exchange = -100, 2
-    if rename(at_fdcwd, os.fsencode(program), at_fdcwd, os.fsencode(backup), exchange):
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
 
 
 def apply_upgrade(session: Session, record: dict[str, Any]) -> dict[str, Any]:

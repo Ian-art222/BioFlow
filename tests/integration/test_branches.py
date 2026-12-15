@@ -6,25 +6,26 @@ from bioflow.core.errors import ConflictError, SafetyError
 from bioflow.runtime import Session
 from bioflow.services import branches as branches_service
 from bioflow.services import plans as plans_service
-from tests.conftest import make_node, make_run
+from tests.conftest import make_node, make_run, write_file
 
 
 @pytest.fixture
 def three_way(session: Session) -> dict[str, object]:
     """QC_v2 -> {Harmony, CCA, RPCA} as three exploratory branches."""
+    write_file(session.root, "1.数据质控/1.Script/02.Script-QC.R", "# synthetic")
     node_qc = make_node(session, "1.数据质控", "QC")
     qc = make_run(
         session,
         node_qc,
         params={"min_cells": 5},
-        outputs=["1.数据质控/4.Result/qc_v2.rds"],
+        outputs=["1.数据质控/4.Result/qc_v2.tsv"],
         script="1.数据质控/1.Script/02.Script-QC.R",
     )
     results = {"qc": qc, "node_qc": node_qc}
     for method, out in (
-        ("Harmony", "harmony_v1.rds"),
-        ("CCA", "cca_v1.rds"),
-        ("RPCA", "rpca_v1.rds"),
+        ("Harmony", "harmony_v1.tsv"),
+        ("CCA", "cca_v1.tsv"),
+        ("RPCA", "rpca_v1.tsv"),
     ):
         node = make_node(session, "2.细胞聚类", method, method)
         run = make_run(
@@ -78,7 +79,7 @@ def test_prune_keeps_shared_upstream_and_files(session: Session, three_way: dict
     assert session.repo.run(three_way["cca"])["review_status"] == "rejected"
     assert session.repo.run(three_way["qc"])["validity"] == "valid"
     # nothing deleted
-    assert (session.root / "2.细胞聚类/4.Result/cca_v1.rds").exists()
+    assert (session.root / "2.细胞聚类/4.Result/cca_v1.tsv").exists()
 
 
 def test_prune_refuses_when_kept_branch_depends_on_target(
@@ -104,7 +105,7 @@ def test_unowned_dependent_blocks_prune(session: Session, three_way: dict) -> No
         session,
         node,
         inputs=[three_way["cca"]],
-        outputs=["2.细胞聚类/4.Result/extra.rds"],
+        outputs=["2.细胞聚类/4.Result/extra.tsv"],
     )
     preview = branches_service.preview_prune(session, ["cca"])
     assert any(c["type"] == "unowned_dependent" and c["run_id"] == extra for c in preview["conflicts"])
@@ -118,7 +119,7 @@ def test_branch_compare_reports_facts(session: Session, three_way: dict) -> None
     tip = next(r for r in harmony["runs"] if r["node"] == "Harmony")
     assert tip["method"] == "Harmony"
     assert tip["params"] == {"theta": 2}
-    assert tip["outputs"] == ["2.细胞聚类/4.Result/harmony_v1.rds"]
+    assert tip["outputs"] == ["2.细胞聚类/4.Result/harmony_v1.tsv"]
 
 
 def test_accept_via_mcp_style_token(session: Session, three_way: dict) -> None:

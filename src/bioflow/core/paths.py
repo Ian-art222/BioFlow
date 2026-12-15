@@ -118,3 +118,25 @@ def is_protected(rel: str, protected: list[str]) -> bool:
 def ensure_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _rename_at(source: Path, target: Path, flag: int) -> None:
+    """Use the Linux atomic primitive. Never fall back to a clobbering rename."""
+    import ctypes
+
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise SafetyError("文件系统缺少原子移动支持，保留原路径")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    at_fdcwd = -100
+    if rename(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(target), flag):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def move_no_replace(source: Path, target: Path) -> None:
+    _rename_at(source, target, 1)  # RENAME_NOREPLACE
+
+
+def exchange_paths(source: Path, target: Path) -> None:
+    _rename_at(source, target, 2)  # RENAME_EXCHANGE

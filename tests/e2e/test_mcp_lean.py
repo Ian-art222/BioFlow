@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import sys
-from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -64,7 +63,7 @@ def test_stdio_memory_text_only(session, qc_chain):
             "--lean",
             "--context-only",
         ],
-        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
+        env=dict(os.environ),
     )
 
     async def run():

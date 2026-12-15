@@ -208,7 +208,56 @@ class ArtifactSpec(Spec):
     note: str | None = None
 
 
+CellLabel = Annotated[str, Field(min_length=1, max_length=160)]
+
+
+class NumberLocator(Spec):
+    key_column: CellLabel
+    key: CellLabel
+    group_column: CellLabel
+    group: CellLabel
+    column: CellLabel
+    unit_column: CellLabel
+    unit: CellLabel
+    expected: CellLabel
+    places: int = Field(ge=0, le=12, strict=True)
+    rounding: Literal["half_even", "half_up"]
+
+
+class EvidenceLocator(Spec):
+    number: NumberLocator | None = None
+    section: str = Field(min_length=1, max_length=160)
+    panel: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class EvidenceLink(Spec):
+    run_id: str = Field(min_length=1, max_length=128)
+    artifact_id: str = Field(min_length=1, max_length=128)
+    relation: Literal["supports", "opposes", "limits", "unverified"]
+    locator: EvidenceLocator
+    excerpt: str | None = Field(default=None, max_length=400)
+    scope: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=100)
+
+
+class ClaimSpec(Spec):
+    text: str = Field(min_length=1, max_length=4000)
+    links: list[EvidenceLink] = Field(min_length=1, max_length=100)
+    supersedes_id: str | None = Field(default=None, min_length=1, max_length=128)
+    scope: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=100)
+
+
+class DecisionSpec(Spec):
+    task_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=128)
+    alternatives: list[str] = Field(default_factory=list, max_length=100)
+    reason: str = Field(min_length=1, max_length=2000)
+    supersedes_id: str | None = None
+
+
 class CheckpointSpec(Spec):
+    task_id: str | None = Field(default=None, min_length=1, max_length=128)
+    step_id: str | None = Field(default=None, min_length=1, max_length=128)
+    task_action: Literal["save", "create", "rename", "complete", "reopen", "replace"] = "save"
     session_key: str = "default"
     task: str = Field(description="交接任务的简短名称或说明")
     module_id: str | None = None

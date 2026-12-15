@@ -10,14 +10,15 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from importlib import resources
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from .. import SCHEMA_VERSION
 from ..core.errors import ConflictError, StorageError
-from ..core.ids import now_iso
+from ..core.ids import new_id, now_iso
 from ..core.locking import ProjectLock
 
 MIGRATIONS = {
@@ -78,6 +79,10 @@ class Database:
             self._conn = self._open()
         return self._conn
 
+    @property
+    def schema_version(self) -> int:
+        return self.connection.execute("PRAGMA user_version").fetchone()[0]
+
     def _verify_file(self) -> None:
         try:
             info = self.path.stat()
@@ -110,9 +115,9 @@ class Database:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA busy_timeout = 5000")
+            self._check_version(conn)
             if not self.read_only:
                 self._configure_journal(conn)
-            self._check_version(conn)
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if not self.read_only and version < SCHEMA_VERSION:
                 # forward-only migration; a project created by an older BioFlow
@@ -170,13 +175,7 @@ class Database:
             conn.execute("PRAGMA foreign_keys = ON")
             db._conn = conn
             db._verify_file()
-            db._apply_migrations(conn)
-            conn.execute(
-                "INSERT INTO project_meta(project_id, schema_version, revision, name, created_at)"
-                " VALUES (?,?,?,?,?)",
-                (project_id, SCHEMA_VERSION, 1, name, now_iso()),
-            )
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            db._apply_migrations(conn, initial=(project_id, name))
         except StorageError:
             db.close()
             raise
@@ -185,28 +184,83 @@ class Database:
             raise StorageError("初始化状态数据库失败", details={"error": str(exc)}) from exc
         return db
 
-    def _apply_migrations(self, conn: sqlite3.Connection) -> None:
-        current = conn.execute("PRAGMA user_version").fetchone()[0]
-        for version in sorted(MIGRATIONS):
-            if version <= current:
-                continue
-            script = resources.files("bioflow.storage.migrations").joinpath(
-                MIGRATIONS[version]
-            ).read_text(encoding="utf-8")
+    def _apply_migrations(self, conn: sqlite3.Connection, *, initial=None) -> None:
+        if self.read_only:
+            raise StorageError("只读会话无法迁移")
+        with self._maybe_lock():
             try:
-                conn.executescript(script)
-            except sqlite3.Error as exc:
+                conn.execute("BEGIN IMMEDIATE")
+                current = conn.execute("PRAGMA user_version").fetchone()[0]
+                if current == SCHEMA_VERSION and initial is None:
+                    conn.rollback()
+                    return
+                if not (1 <= current < SCHEMA_VERSION if initial is None else current == 0):
+                    raise StorageError("状态库版本不符合迁移条件")
+                if initial is None:
+                    # Back up the last committed generation while writers are excluded.
+                    saved = self.path.with_name(f"before-v{current}-{new_id()}.sqlite")
+                    with closing(
+                        sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True)
+                    ) as reader:
+                        self._verify_file()
+                        self._save_snapshot(reader, saved)
+                self._run_scripts(conn, current)
+                if initial is not None:
+                    project_id, name = initial
+                    conn.execute(
+                        "INSERT INTO project_meta(project_id, schema_version, revision, name, created_at)"
+                        " VALUES (?,?,?,?,?)",
+                        (project_id, SCHEMA_VERSION, 1, name, now_iso()),
+                    )
+                    WriteTx(conn, 1).event(
+                        action="schema_created", actor="bioflow", interface="storage"
+                    )
+                else:
+                    if (
+                        conn.execute(
+                            "UPDATE project_meta SET schema_version=?, revision=revision+1",
+                            (SCHEMA_VERSION,),
+                        ).rowcount
+                        != 1
+                    ):
+                        raise StorageError("项目元数据缺失或不唯一")
+                    revision = conn.execute("SELECT revision FROM project_meta").fetchone()[0]
+                    WriteTx(conn, revision).event(
+                        action="schema_migrated",
+                        actor="bioflow",
+                        interface="storage",
+                        payload={"from": current, "to": SCHEMA_VERSION, "backup": saved.name},
+                    )
+                self._verify_file()
+                if self.lock is not None:
+                    self.lock.verify_identity()
+                conn.commit()
+            except BaseException as exc:
                 conn.rollback()
-                raise StorageError(
-                    "数据库迁移失败",
-                    details={"version": version, "error": str(exc)},
-                ) from exc
-            conn.execute(f"PRAGMA user_version = {version}")
-        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            raise StorageError("数据库迁移不完整")
-        conn.execute(
-            "UPDATE project_meta SET schema_version = ?", (SCHEMA_VERSION,)
-        )
+                if isinstance(exc, (sqlite3.Error, OSError)):
+                    raise StorageError("数据库迁移失败", details={"error": str(exc)}) from exc
+                raise
+
+    @staticmethod
+    def _run_scripts(conn: sqlite3.Connection, current: int) -> None:
+        for version in range(current + 1, SCHEMA_VERSION + 1):
+            if version not in MIGRATIONS:
+                raise StorageError("数据库迁移不完整")
+            script = (
+                resources.files("bioflow.storage.migrations")
+                .joinpath(MIGRATIONS[version])
+                .read_text(encoding="utf-8")
+            )
+            # executescript implicitly commits the open transaction.
+            statement = ""
+            for line in script.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    conn.execute(statement)
+                    statement = ""
+            if statement.strip():
+                conn.execute(statement)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def migrate(self) -> int:
         before = self.connection.execute("PRAGMA user_version").fetchone()[0]
@@ -226,8 +280,8 @@ class Database:
         if self.read_only:
             raise StorageError("只读会话无法写入状态库")
         self._verify_file()
+        conn = self.connection
         with self._maybe_lock():
-            conn = self.connection
             committing = False
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -293,7 +347,9 @@ class Database:
                         return None
                     parts.append(None)
                 else:
-                    parts.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+                    parts.append(
+                        (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                    )
             return tuple(parts)
         except OSError:
             return None
@@ -317,15 +373,25 @@ class Database:
         return [dict(row) for row in rows]
 
     def backup(self, destination: Path) -> Path:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        target = sqlite3.connect(str(destination))
-        try:
-            self.connection.backup(target)
-        except sqlite3.Error as exc:
-            raise StorageError("数据库备份失败", details={"error": str(exc)}) from exc
-        finally:
-            target.close()
+        self._verify_file()
+        self._save_snapshot(self.connection, destination)
         return destination
+
+    @staticmethod
+    def _save_snapshot(source: sqlite3.Connection, destination: Path) -> None:
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            # Publish only complete private snapshots, never replace a prior backup.
+            with NamedTemporaryFile(dir=destination.parent, prefix=".backup-") as partial:
+                with closing(sqlite3.connect(partial.name)) as target:
+                    source.backup(target)
+                    if target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise StorageError("数据库备份完整性检查失败")
+                os.link(partial.name, destination)
+        except FileExistsError as exc:
+            raise ConflictError("备份目标已存在，请指定新的文件名") from exc
+        except (OSError, sqlite3.Error) as exc:
+            raise StorageError("数据库备份失败", details={"error": str(exc)}) from exc
 
     def require_revision(self, expected: int) -> None:
         current = self.revision()

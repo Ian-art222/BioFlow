@@ -79,13 +79,13 @@ def test_double_invalidation_rejected(session: Session, qc_chain: dict[str, str]
 
 
 def test_branch_becomes_unusable_after_invalidation(
-    session: Session, qc_chain: dict[str, str]
+    session: Session, live_chain: dict[str, str]
 ) -> None:
     branch = branches_service.create_branch(
-        session, name="harmony", tips=[qc_chain["cluster"]]
+        session, name="harmony", tips=[live_chain["cluster"]]
     )["branch"]
     assert branches_service.branch_detail(session, branch["name"])["usable"] is True
-    result = nodes_service.invalidate_run(session, qc_chain["harmony"], "批次校正错误")
+    result = nodes_service.invalidate_run(session, live_chain["harmony"], "批次校正错误")
     plans_service.apply_plan(session, result["plan"]["id"], digest=result["plan"]["digest"])
     detail = branches_service.branch_detail(session, branch["name"])
     assert detail["usable"] is False

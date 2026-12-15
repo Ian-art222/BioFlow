@@ -9,42 +9,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..core.fingerprints import fingerprint_matches
+from ..core.errors import SafetyError
 from ..core.locking import ProjectLock
+from ..core.paths import check_no_symlink_components
 from ..core.policy import load_policy
 from ..runtime import CONFIG_FILE, STATE_DIR, Session
 from ..storage.repositories import Repository
+from .artifacts import artifact_availability
 from .cleanup import trash_usage
 from .document_state import document_state
-
-
-def _recovery_for_operation(session: Session, op: dict[str, Any]) -> dict[str, Any]:
-    source = session.root / op["old_relpath"]
-    dest = session.root / op["archive_relpath"]
-    source_exists = source.exists()
-    dest_exists = dest.exists()
-    if source_exists and not dest_exists:
-        action = "retry_move"
-        hint = "源文件仍在、归档目标不存在：可重新 prepare 归档计划后重试"
-    elif not source_exists and dest_exists:
-        action = "complete_registration"
-        hint = "文件已移动但数据库未更新：可按归档路径补登记（doctor 仅报告，不自动改库）"
-    elif source_exists and dest_exists:
-        action = "manual_conflict"
-        hint = "源与目标同时存在：请人工确认保留哪一份，BioFlow 不会覆盖"
-    else:
-        action = "manual_missing"
-        hint = "源与目标都不存在：需要人工根据备份恢复"
-    return {
-        "plan_id": op["plan_id"],
-        "artifact_id": op["artifact_id"],
-        "old_relpath": op["old_relpath"],
-        "archive_relpath": op["archive_relpath"],
-        "phase": op["phase"],
-        "error": op["error"],
-        "action": action,
-        "hint": hint,
-    }
+from .recovery import _classify as _recovery_for_operation
 
 
 def run_doctor(session: Session) -> dict[str, Any]:
@@ -96,7 +70,7 @@ def run_doctor(session: Session) -> dict[str, Any]:
             continue
         if not path.exists():
             present_missing.append({"id": artifact["id"], "relpath": artifact["relpath"]})
-        elif artifact["fingerprint"] and not fingerprint_matches(artifact["fingerprint"], path):
+        elif artifact["fingerprint"] and artifact_availability(session.root, artifact)[1] is not None:
             drifted.append({"id": artifact["id"], "relpath": artifact["relpath"]})
     details["artifacts"] = {
         "missing": present_missing,
@@ -172,6 +146,12 @@ def run_doctor(session: Session) -> dict[str, Any]:
 
 
 def backup_database(session: Session, destination: str | Path) -> dict[str, Any]:
-    dest = Path(destination)
+    dest = Path(destination).absolute()
+    check_no_symlink_components(Path(dest.anchor), dest)
+    resolved = dest.resolve()
+    if resolved.is_relative_to(session.root):
+        rel = resolved.relative_to(session.root)
+        if not rel.parts or rel.parts[0] == STATE_DIR or session.is_protected(rel.as_posix()):
+            raise SafetyError("备份不得写入受保护目录或状态目录")
     path = session.db.backup(dest)
     return {"backup": str(path), "bytes": path.stat().st_size}

@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from ..core.errors import ConflictError, NotFoundError, UsageError
-from ..core.state_rules import is_usable
-from . import overview
+from . import overview, task_identity
 from .checkpoints import _artifact_view
 
 
@@ -24,7 +23,7 @@ def brief(session, *, session_key=None, checkpoint_id=None, limit=5):
     )
     if checkpoint is None and session_key is not None:
         raise NotFoundError("指定会话没有检查点")
-    data = overview.dashboard(session)
+    data = overview.dashboard(session, with_eligibility=True)
     summary = {k: v for k, v in data["health"].items() if k != "issues"}
     report = {
         "project": data["project"],
@@ -50,6 +49,7 @@ def brief(session, *, session_key=None, checkpoint_id=None, limit=5):
         return value
 
     rows = {r["run_id"]: r for r in data["runs"]}
+    checks = {rid: row["eligibility"] for rid, row in rows.items()}
     latest = {}
     for row in rows.values():
         nid = row["node_id"]
@@ -60,6 +60,7 @@ def brief(session, *, session_key=None, checkpoint_id=None, limit=5):
         cp = {k: checkpoint[k] for k in ("id", "created_at", "module_id", "branch_id")}
         cp.update(
             {
+                **task_identity.fields(task),
                 "session_key": clip(checkpoint["session_key"]),
                 "task": clip(task["task"]),
                 "status": "unconfirmed",
@@ -82,7 +83,7 @@ def brief(session, *, session_key=None, checkpoint_id=None, limit=5):
                     {"artifact_id": aid, "available": False, "unavailable_reason": "missing_record"}
                 )
                 continue
-            view = _artifact_view(session, repo, artifact)
+            view = _artifact_view(session, repo, artifact, checks=checks)
             view["relpath"] = clip(view["relpath"])
             report["artifacts"].append(view)
     else:
@@ -128,8 +129,9 @@ def brief(session, *, session_key=None, checkpoint_id=None, limit=5):
                 "file_impact": ("direct" if trace[rid] is None else "downstream")
                 if rid in trace
                 else None,
-                "usable": is_usable(run),
-                "needs_review": rejected or not is_usable(run) or rid in trace or rid in flagged,
+                "usable": not rejected and row["eligibility"]["reusable"],
+                "eligibility": row["eligibility"],
+                "needs_review": rejected or not row["eligibility"]["reusable"] or rid in trace or rid in flagged,
                 "job_count": len(jobs),
             }
         )

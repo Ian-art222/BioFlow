@@ -234,6 +234,9 @@ function describeRun(r){
   detail.append(el("h2",label(r)),el("div",r.module,"muted"),el("code",id),
     el("p","执行 "+name(r.execution_status)+" · 校验 "+name(r.validation_status)),
     el("p","有效性 "+name(r.validity)+" · 审阅 "+name(r.review_status)));
+  const e=r.eligibility;
+  detail.append(el("p","快照时的续用检查 · "+(e.reusable?"通过":"待复核")+" · 正式引用 "+(e.formal_evidence?"符合条件":"证据不足")));
+  if(e.reasons.formal_evidence.length)detail.append(el("small",e.reasons.formal_evidence.join(" · ")));
   if(!r.input_complete)detail.append(el("p","输入清单不完整，追溯范围可能不足。","warn"));
   const edit=btn("编辑上游依赖",()=>editParents(r),"primary");
   edit.id="edit";detail.append(edit);

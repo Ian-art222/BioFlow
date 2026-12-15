@@ -177,13 +177,13 @@ def _registered_status(session: Session, *, module_id: str | None = None) -> dic
         counts = per_module.get(module["id"], {})
         module_rows.append({**module, **{key: counts.get(key, 0) for key in module_fields}})
 
+    from .branches import live_blockers
+
     branches = []
     by_branch = repo.branch_tip_states()
     for branch in repo.branches():
         tip_runs = by_branch.get(branch["id"], [])
-        usable = bool(tip_runs) and all(
-            r["execution_status"] == "succeeded" and r["validity"] == "valid" for r in tip_runs
-        )
+        usable = not live_blockers(session, branch, {r["run_id"] for r in tip_runs})
         branches.append(
             {
                 "id": branch["id"],
@@ -250,6 +250,16 @@ def _registered_status(session: Session, *, module_id: str | None = None) -> dic
         },
         "branches": branches,
         "warnings": warnings,
+    }
+
+
+def project_policy(session: Session, module_id: str | None = None) -> dict[str, Any]:
+    module = session.repo.module(module_id) if module_id else None
+    return {
+        "sources": session.bundle.sources,
+        "policy": session.bundle.applicable_to(module).model_dump(),
+        "protected_paths": session.protected_paths(module),
+        "note": "规则未启用时不会被强制执行",
     }
 
 

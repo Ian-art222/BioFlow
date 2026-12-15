@@ -1,8 +1,12 @@
 import json
 
+import pytest
+
+from bioflow.core.errors import BioFlowError
 from bioflow.core.ids import canonical_json
+from bioflow.core.models import CheckpointSpec
 from bioflow.mcp import tools
-from bioflow.services import context_delta, index
+from bioflow.services import checkpoints, context_delta, index
 from bioflow.storage.repositories import Repository
 
 
@@ -65,24 +69,26 @@ def test_cross_session_baseline_is_scoped_and_private(session, qc_chain, monkeyp
     spec = {"task": "handoff", "session_key": "task", "run_ids": [qc_chain["qc"]]}
     before = session.revision
     for altered in ({"session_key": "other"}, {"module_id": session.repo.modules()[0]["id"]}):
-        assert not tools.save_checkpoint(session.root, {**spec, **altered}, context_token=key)["ok"]
-    assert not tools.save_checkpoint(session.root, spec, context_token="bad")["ok"]
+        with pytest.raises(BioFlowError):
+            checkpoints.save_checkpoint(session, CheckpointSpec.model_validate({**spec, **altered}), context_token=key)
+    with pytest.raises(BioFlowError):
+        checkpoints.save_checkpoint(session, CheckpointSpec.model_validate(spec), context_token="bad")
     assert session.revision == before
-    saved = tools.save_checkpoint(session.root, spec, context_token=key)
-    assert saved["ok"] and saved["data"]["task"]["context_token"] == key
+    saved = checkpoints.save_checkpoint(session, CheckpointSpec.model_validate(spec), context_token=key)
+    assert saved["task"]["context_token"] == key
     assert "_context_marks" not in str(saved)
     cp = tools.get_handoff(session.root, session_key="task")["data"]["checkpoint"]
     assert cp["context_token"] == key
     assert "_context_marks" not in str(tools.get_checkpoint(session.root, session_key="task"))
     raw = session.db.connection.execute(
-        "SELECT task_json FROM checkpoints WHERE id=?", (saved["data"]["id"],)
+        "SELECT task_json FROM checkpoints WHERE id=?", (saved["id"],)
     ).fetchone()[0]
     marks = json.loads(raw)["_context_marks"]
     assert ".csv" not in str(marks) and "min_cells" not in str(marks)
     monkeypatch.setattr(context_delta, "baselines", context_delta.Baselines())
     after = session.revision
     delta = request(session, since=key)
-    assert delta["kind"] == "delta" and delta["set"]["checkpoint"]["id"] == saved["data"]["id"]
+    assert delta["kind"] == "delta" and delta["set"]["checkpoint"]["id"] == saved["id"]
     assert "current_runs" not in str(delta)
     assert request(session, since="checkpoint") == delta
     for override in (
@@ -101,15 +107,14 @@ def test_cross_session_baseline_is_scoped_and_private(session, qc_chain, monkeyp
 
 def test_context_reuse_requires_explicit_key(session, qc_chain):
     key = request(session, session_key=None, since="start")["token"]
-    assert not tools.save_checkpoint(session.root, {"task": "t"}, context_token=key)["ok"]
+    with pytest.raises(BioFlowError):
+        checkpoints.save_checkpoint(session, CheckpointSpec.model_validate({"task": "t"}), context_token=key)
     assert not tools.get_context(session.root, session_key="task", since="checkpoint")["ok"]
 
 
 def test_corrupt_checkpoint_marks_ask_for_fresh_snapshot(session, qc_chain):
     token = request(session, since="start")["token"]
-    cp = tools.save_checkpoint(
-        session.root, {"task": "demo", "session_key": "task"}, context_token=token
-    )["data"]
+    cp = checkpoints.save_checkpoint(session, CheckpointSpec(task="demo", session_key="task"), context_token=token)
     with session.write() as tx:
         task = {**cp["task"], "_context_marks": "{"}
         tx.conn.execute(

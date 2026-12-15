@@ -63,8 +63,8 @@ class _Watch:
         else:
             self.dirs[wd] = (directory, prefix, protected)
 
-    def pending(self):
-        if self.fd < 0 or time.monotonic() - self.started >= TTL:
+    def pending(self, *, expire=True):
+        if self.fd < 0 or (expire and time.monotonic() - self.started >= TTL):
             return None
         # Excluded nested projects have no watches inside them.
         if any(not any(map(os.path.lexists, pair)) for pair in self.boundaries):
@@ -111,6 +111,25 @@ class _Watch:
                 return False
             files[path] = meta
         return len(files) + len(excluded) + len(self.dirs) <= limit
+
+
+class DirectorySignals(_Watch):
+    """Single-server local notifications. This object never caches a directory listing."""
+
+    def __init__(self):
+        super().__init__(None)
+        if sys.platform != "linux" or os.getenv("BIOFLOW_WATCH") == "0":
+            self.close()
+
+    def changed(self, proofs_changed=lambda: False):
+        if self.fd < 0:
+            # Check only registered evidence on fallback, never walk the idle project.
+            if time.monotonic() - self.started < TTL:
+                return False
+            self.started = time.monotonic()
+            return proofs_changed()
+        dirty = self.pending(expire=False)
+        return dirty is None or bool(dirty)
 
 
 def scan(key, load, compare, valid_name, limit):

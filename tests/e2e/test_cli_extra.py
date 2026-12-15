@@ -156,12 +156,12 @@ def test_invalidate_alias_and_modes(cli_env, session, qc_chain) -> None:
     assert both.exit_code == 2
 
 
-def test_branch_and_plan_commands(cli_env, session, qc_chain) -> None:
+def test_branch_and_plan_commands(cli_env, session, live_chain) -> None:
     created = cli_env(
-        "--json", "branch", "create", "--name", "anno", "--tip", qc_chain["annotation"], "--module", "2.细胞聚类"
+        "--json", "branch", "create", "--name", "anno", "--tip", live_chain["annotation"], "--module", "2.细胞聚类"
     )
     assert json_payload(created)["data"]["branch"]["name"] == "anno"
-    assert cli_env("--json", "branch", "create", "--name", "anno", "--tip", qc_chain["deg"]).exit_code == 4
+    assert cli_env("--json", "branch", "create", "--name", "anno", "--tip", live_chain["deg"]).exit_code == 4
     assert cli_env("--json", "branch", "create", "--name", "empty").exit_code == 2
     assert "anno" in cli_env("branch", "list").stdout
     assert json_payload(cli_env("--json", "branch", "show", "anno"))["data"]["usable"] is True
@@ -179,7 +179,7 @@ def test_branch_and_plan_commands(cli_env, session, qc_chain) -> None:
     again = cli_env("--json", "branch", "accept", "anno")
     assert json_payload(again)["data"]["already_accepted"] is True
 
-    cli_env("--json", "branch", "create", "--name", "deg", "--tip", qc_chain["deg"])
+    cli_env("--json", "branch", "create", "--name", "deg", "--tip", live_chain["deg"])
     assert cli_env("--json", "branch", "prune", "deg").exit_code == 2
     dry = cli_env("--json", "branch", "prune", "deg", "--dry-run")
     assert json_payload(dry)["data"]["executable"] is True
@@ -220,8 +220,10 @@ def test_artifact_commands(cli_env, session, qc_chain, project_root: Path, specs
         for a in json_payload(cli_env("--json", "artifact", "list"))["data"]
         if a["storage_status"] == "archived"
     )
+    before = session.revision, session.repo.plans(), session.repo.events()
     preview = cli_env("--json", "artifact", "restore", archived_id)
     assert json_payload(preview)["data"]["plan"] is None
+    assert (session.revision, session.repo.plans(), session.repo.events()) == before
     restore = json_payload(cli_env("--json", "artifact", "restore", archived_id, "--prepare"))["data"][
         "plan"
     ]
@@ -308,16 +310,16 @@ def test_mcp_requires_explicit_project(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 2
 
 
-def test_p1_cli_commands(cli_env, session, qc_chain) -> None:
+def test_p1_cli_commands(cli_env, session, live_chain) -> None:
     stats = json_payload(cli_env("--json", "index", "stats"))["data"]
     assert stats["fts_available"] is True
     assert cli_env("--json", "index", "rebuild").exit_code == 0
 
     collected = json_payload(
-        cli_env("--json", "env", "collect", "--run", qc_chain["qc"], "--probe", "platform")
+        cli_env("--json", "env", "collect", "--run", live_chain["qc"], "--probe", "platform")
     )["data"]
     assert collected["observations"][0]["status"] == "observed"
-    listed = json_payload(cli_env("--json", "env", "list", "--run", qc_chain["qc"]))["data"]
+    listed = json_payload(cli_env("--json", "env", "list", "--run", live_chain["qc"]))["data"]
     assert listed["observations"]
 
     recovered = json_payload(cli_env("--json", "recover"))["data"]
@@ -327,7 +329,7 @@ def test_p1_cli_commands(cli_env, session, qc_chain) -> None:
     assert mermaid.exit_code == 0
     assert "flowchart LR" in mermaid.stdout
 
-    deep = cli_env("--json", "validate", "--run", qc_chain["qc"], "--deep")
+    deep = cli_env("--json", "validate", "--run", live_chain["qc"], "--deep")
     assert deep.exit_code == 0
 
     inspection = json_payload(cli_env("--json", "progress", "inspect"))["data"]

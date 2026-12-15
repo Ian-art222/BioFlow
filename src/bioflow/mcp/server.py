@@ -136,6 +136,7 @@ def build_server(
                     payload = _lean_envelope(name, payload)
                 encoded = canonical_json(payload)
                 return CallToolResult(
+                    is_error=payload.get('ok') is False,
                     content=[TextContent(type="text", text=encoded)],
                     structured_content=None if lean else json.loads(encoded),
                 )
@@ -189,10 +190,12 @@ def build_server(
         max_chars: int | None = None,
         since: str | None = None,
         compare_session: str | None = None,
+        task_id: str | None = None,
     ) -> Any:
         return tools.resume_session(
             root,
             session_key,
+            task_id=task_id,
             module_id=module_id,
             branch_id=branch_id,
             detail=detail,
@@ -293,14 +296,15 @@ def build_server(
     def get_dashboard() -> dict[str, Any]:
         return tools.get_dashboard(root)
 
-    @tool(description="查相对路径变化的影响，section 取 runs/files")
+    @tool(description="查相对路径变化的影响，section 取 runs/files/claims，version_id 查陈述")
     def get_file_impact(
         path: str | None = None,
         section: str = "runs",
         offset: int = 0,
         limit: int = 20,
+        version_id: str | None = None,
     ) -> dict[str, Any]:
-        return tools.get_file_impact(root, path, section, offset, limit)
+        return tools.get_file_impact(root, path, section, offset, limit, version_id)
 
     @tool(description="项目状态、计数与告警")
     def get_project_status(module_id: str | None = None) -> dict[str, Any]:
@@ -316,11 +320,15 @@ def build_server(
         session_key: str | None = None,
         module_id: str | None = None,
         branch_id: str | None = None,
+        task_id: str | None = None,
+        task_name: str | None = None,
     ) -> dict[str, Any]:
         return tools.get_checkpoint(
             root,
             checkpoint_id=checkpoint_id,
             session_key=session_key,
+            task_id=task_id,
+            task_name=task_name,
             module_id=module_id,
             branch_id=branch_id,
         )
@@ -428,7 +436,7 @@ def build_server(
         return tools.register_artifact(root, artifact_spec, run_id)
 
     @tool(
-        description="保存任务，可附上下文或记忆比较标识",
+        description="当前禁写。保存交接请在获准的本机使用 bioflow checkpoint save --spec -，不得代替人工确认",
         structured_output=False,
     )
     def save_checkpoint(
@@ -464,7 +472,7 @@ def run_stdio(
     root: Path, *, agent: bool = False, context_only: bool = False, lean: bool = False
 ) -> None:
     try:
-        session = Session.open(project=str(root), interface="mcp", read_only=context_only)
+        session = Session.open(project=str(root), interface="mcp", read_only=True)
         session.close()
     except Exception as exc:  # noqa: BLE001
         print(f"BioFlow MCP 启动失败：{exc}", file=sys.stderr)

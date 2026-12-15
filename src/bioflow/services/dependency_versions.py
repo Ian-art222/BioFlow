@@ -8,10 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.errors import ConflictError, SafetyError, UsageError
-from ..core.graph import DependencyGraph
 from ..core.ids import json_digest
 from . import index, nodes, plans
 from .local_json import read_json
+from .reachability import closure
 
 
 class DependencyChoice(BaseModel):
@@ -109,8 +109,7 @@ def _preview(repo, *, source_run_id, add, remove, from_version, reason):
     node_id = source["node_id"]
     before = _parents(repo, source_run_id)
     current = _ids(before)
-    graph = DependencyGraph(repo.dependency_edges())
-    downstream = graph.descendants(source_run_id)
+    downstream = closure(repo, {source_run_id}, upstream=False) - {source_run_id}
     source_refs = repo.refs_of_run(source_run_id)
     refs = [r for r in source_refs if r["ref_role"] == "script"]
     restore_id = None
@@ -144,8 +143,8 @@ def _preview(repo, *, source_run_id, add, remove, from_version, reason):
             for r in source_refs
             if r["ref_role"] == "input" and r["producing_run_id"] not in remove
         )
-        for parent in add:
-            refs.extend(r for r in repo.refs_of_run(parent) if r["ref_role"] == "output")
+        for group in repo.refs_for_runs(set(add)).values():
+            refs.extend(r for r in group if r["ref_role"] == "output")
     added = _ids(after) - current
     removed = current - _ids(after)
     if source_run_id in added or added & downstream:

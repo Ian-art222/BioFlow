@@ -25,7 +25,7 @@ def _archived_cca(session: Session, *, prune: bool = True) -> dict[str, str]:
     node_h = make_node(session, "2.细胞聚类", "Harmony")
     harmony = make_run(session, node_h, inputs=[qc], outputs=["2.细胞聚类/4.Result/h.rds"])
     node_c = make_node(session, "2.细胞聚类", "CCA")
-    cca = make_run(session, node_c, inputs=[qc], outputs=["2.细胞聚类/4.Result/cca.rds"])
+    cca = make_run(session, node_c, inputs=[qc], outputs=["2.细胞聚类/4.Result/cca.tsv"])
     branches_service.create_branch(session, name="cca", tips=[cca])
     branches_service.create_branch(session, name="harmony", tips=[harmony])
     if prune:
@@ -37,7 +37,7 @@ def _archived_cca(session: Session, *, prune: bool = True) -> dict[str, str]:
     plans_service.apply_plan(
         session, archived["plan"]["id"], digest=archived["plan"]["digest"]
     )
-    item = next(i for i in archived["items"] if i["relpath"] == "2.细胞聚类/4.Result/cca.rds")
+    item = next(i for i in archived["items"] if i["relpath"] == "2.细胞聚类/4.Result/cca.tsv")
     return {
         "qc": qc,
         "harmony": harmony,
@@ -81,7 +81,7 @@ def test_purge_deletes_file_keeps_tombstone(session: Session) -> None:
     assert not archive_path.exists()
     artifact = session.repo.artifact(data["artifact"])
     assert artifact["storage_status"] == "purged"
-    assert artifact["relpath"] == "2.细胞聚类/4.Result/cca.rds"
+    assert artifact["relpath"] == "2.细胞聚类/4.Result/cca.tsv"
     assert artifact["fingerprint"]
     events = session.repo.events(target_id=data["artifact"])
     tombstone = next(e for e in events if e["action"] == "artifact_purged")

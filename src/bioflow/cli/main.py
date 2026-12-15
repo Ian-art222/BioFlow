@@ -23,6 +23,8 @@ from ..core.ids import current_actor
 from ..core.models import (
     ArtifactSpec,
     CheckpointSpec,
+    ClaimSpec,
+    DecisionSpec,
     FinishSpec,
     ParameterEventSpec,
     ProgressUpdateSpec,
@@ -33,17 +35,23 @@ from ..runtime import Session
 from ..services import artifacts as artifacts_service
 from ..services import branches as branches_service
 from ..services import checkpoints as checkpoints_service
-from ..services import cleanup as cleanup_service
-from ..services import context as context_service
 from ..services import (
+    claim_review,
+    claims,
+    decisions,
     dependency_versions,
     discovery,
     graph_report,
     handoff,
+    numbers,
     overview,
+    package,
+    proposals,
     scaffold,
     upgrades,
 )
+from ..services import cleanup as cleanup_service
+from ..services import context as context_service
 from ..services import doctor as doctor_service
 from ..services import environment as environment_service
 from ..services import index as index_service
@@ -69,8 +77,11 @@ node_app = typer.Typer(help="逻辑节点与运行登记", no_args_is_help=True)
 run_app = typer.Typer(help="分析运行登记与检查", no_args_is_help=True)
 dependency_app = typer.Typer(help="查看和修正已登记的上游版本", no_args_is_help=True)
 branch_app = typer.Typer(help="探索分支", no_args_is_help=True)
+proposal_app = typer.Typer(help='运行版本变更审阅', no_args_is_help=True)
 plan_app = typer.Typer(help="操作计划（预览-确认-应用）", no_args_is_help=True)
 artifact_app = typer.Typer(help="成果登记与归档", no_args_is_help=True)
+claim_app = typer.Typer(help="陈述与证据版本", no_args_is_help=True)
+decision_app = typer.Typer(help="任务决策与人工审阅", no_args_is_help=True)
 checkpoint_app = typer.Typer(help="会话检查点", no_args_is_help=True)
 progress_app = typer.Typer(help="正式进度文档", no_args_is_help=True)
 params_app = typer.Typer(help="参数与环境记录", no_args_is_help=True)
@@ -85,8 +96,11 @@ for name, sub in (
     ("run", run_app),
     ("dependency", dependency_app),
     ("branch", branch_app),
+    ("proposal", proposal_app),
     ("plan", plan_app),
     ("artifact", artifact_app),
+    ("claim", claim_app),
+    ("decision", decision_app),
     ("checkpoint", checkpoint_app),
     ("progress", progress_app),
     ("params", params_app),
@@ -462,6 +476,33 @@ def cmd_impact(
     )
 
 
+@app.command("web", help="启动本机只读工作台，按 Ctrl+C 停止")
+def cmd_web(
+    port: int = typer.Option(8765, "--port", min=0, max=65535),
+    review_plan: str | None = typer.Option(None, "--review-plan"),
+) -> None:
+    from ..web.server import open_server
+
+    try:
+        token = None
+        if review_plan is not None:
+            if not sys.stdin.isatty():
+                raise UsageError("请在本机终端输入审阅令牌")
+            token = typer.prompt("请输入 CLI 签发的提案令牌", hide_input=True, err=True)
+        with open_server(STATE.project, port, review_plan=review_plan, review_token=token) as server:
+            mode = "单提案审阅" if server.review else "只读"
+            if STATE.json:
+                print(json.dumps({"url": server.origin, "read_only": not server.review}), flush=True)
+            else:
+                print(f"BioFlow {mode}工作台 {server.origin}/  ·  Ctrl+C 停止", flush=True)
+            server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        return
+    except BioFlowError as exc:
+        _print_error(exc)
+        raise typer.Exit(exc.exit_code) from None
+
+
 @app.command("dashboard", help="项目总览、依赖版本、文档状态与文件影响")
 def cmd_dashboard(
     format: str = typer.Option("text", "--format", help="text 或离线交互页 html"),
@@ -489,24 +530,15 @@ def cmd_config_show(
     module: str | None = typer.Option(None, "--module", help="显示该模块适用的规范"),
 ) -> None:
     def action(session: Session):
-        module_row = _module_ref(session, module) if module else None
-        policy = session.bundle.applicable_to(module_row)
-        return {
-            "sources": session.bundle.sources,
-            "project": policy.project.model_dump(),
-            "directories": policy.directories.model_dump(),
-            "documents": policy.documents.model_dump(),
-            "script": policy.script.model_dump(),
-            "figure": policy.figure.model_dump(),
-            "table": policy.table.model_dump(),
-            "resources": policy.resources.model_dump(),
-            "context": policy.context.model_dump(),
-            "cleanup": policy.cleanup.model_dump(),
-            "protected_paths": session.protected_paths(module_row),
-            "note": "未启用工具的规则不应被视为已强制执行",
-        }
+        mid = _module_ref(session, module)["id"] if module else None
+        result = project_service.project_policy(session, mid)
+        policy = result.pop("policy")
+        fields = ("project", "directories", "documents", "script", "figure", "table",
+                  "resources", "context", "cleanup")
+        return {**result, **{key: policy[key] for key in fields},
+                "note": "未启用工具的规则不应被视为已强制执行"}
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -524,6 +556,7 @@ def cmd_module_register(
             session, path=path, name=name, profile=profile, dry_run=dry_run
         ),
         rendering.render_payload,
+        read_only=dry_run,
     )
 
 
@@ -544,6 +577,7 @@ def cmd_module_list() -> None:
                 ("invalidated", "失效"),
             ],
         ),
+        read_only=True,
     )
 
 
@@ -556,7 +590,7 @@ def cmd_module_prepare(
         module_row = _module_ref(session, module)
         return modules_service.prepare_module(session, module_id=module_row["id"], dry_run=dry_run)
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=dry_run)
 
 
 # --------------------------------------------------------------------------- #
@@ -579,7 +613,7 @@ def cmd_node_create(
             dry_run=dry_run,
         )
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=dry_run)
 
 
 @node_app.command("list", help="列出节点")
@@ -603,6 +637,7 @@ def cmd_node_list(
                 ("id", "ID"),
             ],
         ),
+        read_only=True,
     )
 
 
@@ -637,7 +672,7 @@ def cmd_run_inspect(run_id: str = typer.Argument(...)) -> None:
         run = nodes_service.resolve_run(session, run_id)
         return nodes_service.inspect_run(session, run["id"])
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=True)
 
 
 @run_app.command("list", help="列出运行")
@@ -670,6 +705,7 @@ def cmd_run_list(
                 ("id", "ID"),
             ],
         ),
+        read_only=True,
     )
 
 
@@ -691,7 +727,7 @@ def _invalidate_impl(run_id: str, reason: str, dry_run: bool, prepare: bool) -> 
             return nodes_service.preview_invalidation(session, run["id"], reason)
         return nodes_service.invalidate_run(session, run["id"], reason)
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=dry_run)
 
 
 @node_app.command("invalidate", help="级联失效预览/计划（参数是 Run ID，不接受“最新版本”）")
@@ -724,9 +760,7 @@ def cmd_graph(
 ) -> None:
     def action(session: Session):
         module_id = _module_ref(session, module)["id"] if module else None
-        branch_id = None
-        if branch:
-            branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"]
+        branch_id = branches_service.resolve_branch(session, branch)["id"] if branch else None
         view = graph_report.graph_html if format == "html" else nodes_service.graph_view
         return view(
             session,
@@ -751,7 +785,7 @@ def cmd_graph(
         "mermaid": mermaid,
         "html": print,
     }.get(format, dot)
-    _execute(action, renderer, raw_json=format == "json", read_only=format == "html")
+    _execute(action, renderer, raw_json=format == "json", read_only=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -771,29 +805,13 @@ def cmd_branch_create(
             session, name=name, tips=tips, module_id=module_id, dry_run=dry_run
         )
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=dry_run)
 
 
 @branch_app.command("list", help="列出分支")
 def cmd_branch_list() -> None:
-    def action(session: Session):
-        result = []
-        for branch in session.repo.branches():
-            detail = branches_service.branch_detail(session, branch["id"])
-            result.append(
-                {
-                    "name": branch["name"],
-                    "status": branch["status"],
-                    "tips": len(detail["tips"]),
-                    "closure_size": detail["closure_size"],
-                    "usable": detail["usable"],
-                    "id": branch["id"],
-                }
-            )
-        return result
-
     _execute(
-        action,
+        branches_service.list_branches,
         lambda data: rendering.render_rows(
             "分支",
             data,
@@ -806,13 +824,15 @@ def cmd_branch_list() -> None:
                 ("id", "ID"),
             ],
         ),
+        read_only=True,
     )
 
 
 @branch_app.command("show", help="查看分支详情")
 def cmd_branch_show(name: str = typer.Argument(...)) -> None:
     _execute(
-        lambda session: branches_service.branch_detail(session, name), rendering.render_payload
+        lambda session: branches_service.branch_detail(session, name), rendering.render_payload,
+        read_only=True,
     )
 
 
@@ -821,6 +841,7 @@ def cmd_branch_compare(names: list[str] = typer.Argument(...)) -> None:
     _execute(
         lambda session: branches_service.compare_branches(session, names),
         rendering.render_payload,
+        read_only=True,
     )
 
 
@@ -864,7 +885,7 @@ def cmd_branch_prune(
             }
         return result
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=dry_run)
 
 
 # --------------------------------------------------------------------------- #
@@ -887,12 +908,13 @@ def cmd_plan_list(
                 ("expires_at", "过期时间"),
             ],
         ),
+        read_only=True,
     )
 
 
 @plan_app.command("show", help="查看计划全文")
 def cmd_plan_show(plan_id: str = typer.Argument(...)) -> None:
-    _execute(lambda session: plans_service.get_plan(session, plan_id), rendering.render_payload)
+    _execute(lambda session: plans_service.get_plan(session, plan_id), rendering.render_payload, read_only=True)
 
 
 @plan_app.command("apply", help="按计划应用变更（需要 digest；逻辑变更）")
@@ -938,9 +960,7 @@ def cmd_artifact_list(
 ) -> None:
     def action(session: Session):
         run = nodes_service.resolve_run(session, run_id)["id"] if run_id else None
-        branch_id = None
-        if branch:
-            branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"]
+        branch_id = branches_service.resolve_branch(session, branch)["id"] if branch else None
         return artifacts_service.artifact_entries(
             session, run_id=run, branch_id=branch_id, valid_only=valid_only
         )
@@ -960,12 +980,13 @@ def cmd_artifact_list(
                 ("id", "ID"),
             ],
         ),
+        read_only=True,
     )
 
 
 @artifact_app.command("archive", help="安全归档预览/计划（同设备普通文件，不覆盖）")
 def cmd_artifact_archive(
-    run_id: str | None = typer.Option(None, "--run", help="运行 ID，可重复"),
+    run_id: list[str] | None = typer.Option(None, "--run", help="运行 ID，可重复"),
     branch: str | None = typer.Option(None, "--branch", help="分支名"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     prepare: bool = typer.Option(False, "--prepare"),
@@ -975,9 +996,7 @@ def cmd_artifact_archive(
         raise UsageError("归档必须先预览或生成计划", recovery_hint="加 --dry-run")
 
     def action(session: Session):
-        run_ids = None
-        if run_id:
-            run_ids = [run_id]
+        run_ids = list(dict.fromkeys(run_id or []))
         branch_names = [branch] if branch else None
         if dry_run:
             return cleanup_service.collect_archive_candidates(
@@ -987,7 +1006,7 @@ def cmd_artifact_archive(
             session, run_ids=run_ids, branch_names=branch_names
         )
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=dry_run)
 
 
 @artifact_app.command("restore", help="从归档恢复（不覆盖现存文件）")
@@ -998,12 +1017,11 @@ def cmd_artifact_restore(
     def action(session: Session):
         if prepare:
             return cleanup_service.prepare_restore(session, artifact_ids)
-        plan = cleanup_service.prepare_restore(session, artifact_ids)
-        plan["plan"] = None
+        plan = cleanup_service.preview_restore(session, artifact_ids)
         plan["note"] = "预览完成；加 --prepare 生成可应用计划"
         return plan
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=not prepare)
 
 
 @app.command("gc", help="查看已归档对象；永久回收需 --purge 预览与计划")
@@ -1021,7 +1039,8 @@ def cmd_gc(
                 recovery_hint="bioflow gc 查看可回收对象",
             )
         _execute(
-            lambda session: cleanup_service.gc_candidates(session), rendering.render_payload
+            lambda session: cleanup_service.gc_candidates(session), rendering.render_payload,
+            read_only=not prepare,
         )
         return
     _require_choice(dry_run, prepare, message="永久回收必须明确选择 --dry-run 或 --prepare")
@@ -1031,7 +1050,7 @@ def cmd_gc(
             return cleanup_service.collect_purge_candidates(session, purge)
         return cleanup_service.prepare_purge(session, purge)
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=not prepare)
 
 
 # --------------------------------------------------------------------------- #
@@ -1058,9 +1077,7 @@ def cmd_context(
 ) -> None:
     def action(session: Session):
         module_id = _module_ref(session, module)["id"] if module else None
-        branch_id = None
-        if branch:
-            branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"]
+        branch_id = branches_service.resolve_branch(session, branch)["id"] if branch else None
         return context_service.get_context(
             session,
             detail=detail,
@@ -1078,6 +1095,89 @@ def cmd_context(
         )
 
     _execute(action, rendering.render_payload, read_only=True)
+
+
+@proposal_app.command("replay", help="核对审阅快照与当前观察，不自动重试")
+def cmd_proposal_replay(plan_id: str) -> None:
+    _execute(lambda s: proposals.replay(s, plan_id), read_only=True)
+
+
+@proposal_app.command("withdraw", help="按回放摘要准备撤销计划，保留历史")
+def cmd_proposal_withdraw(plan_id: str, digest: str = typer.Option(..., "--digest")) -> None:
+    _execute(lambda s: proposals.prepare_withdrawal(s, plan_id, digest))
+
+
+@proposal_app.command("prepare", help="按已核对的预览摘要冻结审阅提案")
+def cmd_proposal_prepare(before: str, after: str, digest: str = typer.Option(...,"--digest")) -> None:
+    _execute(lambda s: proposals.prepare(s, before, after, digest))
+
+
+@proposal_app.command("redo", help="为目标运行列出拓扑有序的重做建议")
+def cmd_proposal_redo(targets: list[str] = typer.Argument(...)) -> None:
+    _execute(lambda s: proposals.redo(s, targets), read_only=True)
+
+
+@proposal_app.command("preview", help="只读比较同一节点的两个运行版本")
+def cmd_proposal_preview(before: str, after: str) -> None:
+    _execute(lambda s: proposals.preview(s, before, after), read_only=True)
+
+
+@claim_app.command("export", help="输出单文件证据包 JSON，可重定向到新文件")
+def cmd_claim_export(version_id: str) -> None:
+    _execute(lambda s: package.build(s, version_id), raw_json=True, read_only=True)
+
+
+@claim_app.command("verify", help="在项目外离线核对证据包")
+def cmd_claim_verify(path: Path) -> None:
+    _execute(lambda _: package.verify_file(path), needs_session=False)
+
+
+@claim_app.command("show", help="按版本审阅陈述，或从文件反查关联陈述")
+def cmd_claim_show(
+    version_id: str | None = typer.Option(None, "--version-id"),
+    path: str | None = typer.Option(None, "--path"),
+    offset: int = typer.Option(0, "--offset"),
+    limit: int = typer.Option(20, "--limit"),
+) -> None:
+    _execute(
+        lambda s: claim_review.page(s, version_id=version_id, path=path, offset=offset, limit=limit),
+        read_only=True,
+    )
+
+
+@claim_app.command("check", help="按登记版本、分组及主键核对数值")
+def cmd_claim_check(version_id: str = typer.Argument(...)) -> None:
+    _execute(lambda s: numbers.check(s, version_id), read_only=True)
+
+
+@claim_app.command("register", help="登记待审陈述版本与证据定位")
+def cmd_claim_register(spec: str = typer.Option(..., "--spec")) -> None:
+    _execute(lambda s: claims.register(s, _load_model(ClaimSpec, spec)))
+
+
+@decision_app.command("propose", help="记录待人工审阅的运行选择和理由")
+def cmd_decision_propose(spec: str = typer.Option(..., "--spec")) -> None:
+    _execute(lambda s: decisions.propose(s, _load_model(DecisionSpec, spec)))
+
+
+@decision_app.command("show", help="分开查看当前选择、待审建议与历史决策")
+def cmd_decision_show(task_id: str = typer.Option(..., "--task-id")) -> None:
+    _execute(lambda s: decisions.history(s, task_id), read_only=True)
+
+
+@decision_app.command("review", help="在本地终端明确接受或拒绝建议")
+def cmd_decision_review(
+    decision_id: str = typer.Argument(...),
+    accept: bool = typer.Option(..., "--accept/--reject"),
+) -> None:
+    def confirm(row):
+        if not sys.stdin.isatty() or not sys.stderr.isatty():
+            return False
+        typer.echo(json.dumps(row, ensure_ascii=False, indent=2), err=True)
+        label = "接受" if accept else "拒绝"
+        return typer.prompt(f"如确认{label}，请输入上方完整决策 ID", err=True) == row["id"]
+
+    _execute(lambda s: decisions.review(s, decision_id, accept=accept, confirm=confirm))
 
 
 @checkpoint_app.command("save", help="保存临时会话检查点（不改正式进度）")
@@ -1137,6 +1237,7 @@ def cmd_tokens(
 
 @checkpoint_app.command("memory", help="压缩最近同一任务的检查点，复核当前引用")
 def cmd_checkpoint_memory(
+    task_id: str | None = typer.Option(None, "--task-id"),
     session_key: str = typer.Option(..., "--session-key"),
     module: str | None = typer.Option(None, "--module", "-m"),
     branch: str | None = typer.Option(None, "--branch"),
@@ -1147,10 +1248,10 @@ def cmd_checkpoint_memory(
 ) -> None:
     def action(session: Session):
         module_id = _module_ref(session, module)["id"] if module else None
-        branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"] if branch else None
+        branch_id = branches_service.resolve_branch(session, branch)["id"] if branch else None
         result = checkpoints_service.resume_session(
             session, session_key=session_key, module_id=module_id, branch_id=branch_id,
-            detail="memory", max_chars=max_chars, since=since, compare_session=compare_session, since_file=since_file,
+            task_id=task_id, detail="memory", max_chars=max_chars, since=since, compare_session=compare_session, since_file=since_file,
         )
         if result is None:
             raise UsageError("没有找到检查点")
@@ -1161,6 +1262,8 @@ def cmd_checkpoint_memory(
 
 @checkpoint_app.command("show", help="读取检查点并重查其引用是否仍有效")
 def cmd_checkpoint_show(
+    task_id: str | None = typer.Option(None, "--task-id"),
+    task_name: str | None = typer.Option(None, "--task-name", help="按任务名列出候选，不合并历史"),
     checkpoint_id: str | None = typer.Option(None, "--id"),
     latest: bool = typer.Option(True, "--latest"),
     session_key: str | None = typer.Option(None, "--session-key"),
@@ -1169,18 +1272,17 @@ def cmd_checkpoint_show(
 ) -> None:
     def action(session: Session):
         module_id = _module_ref(session, module)["id"] if module else None
-        branch_id = None
-        if branch:
-            branch_id = (session.repo.branch_by_name(branch) or session.repo.branch(branch))["id"]
+        branch_id = branches_service.resolve_branch(session, branch)["id"] if branch else None
         result = checkpoints_service.show_checkpoint(
-            session, checkpoint_id=checkpoint_id, session_key=session_key,
+            session, task_id=task_id, task_name=task_name,
+            checkpoint_id=checkpoint_id, session_key=session_key,
             module_id=module_id, branch_id=branch_id,
         )
         if result is None:
             raise UsageError("没有找到检查点")
         return result
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1252,6 +1354,7 @@ def cmd_progress_adopt(dry_run: bool = typer.Option(False, "--dry-run")) -> None
     _execute(
         lambda session: progress_service.adopt_builtin_template(session, dry_run=dry_run),
         rendering.render_payload,
+        read_only=dry_run,
     )
 
 
@@ -1325,16 +1428,24 @@ def cmd_doctor() -> None:
 
 @app.command("recover", help="扫描并修补归档中断等可证明一致的状态（默认只扫描）")
 def cmd_recover(
+    prepare: bool = typer.Option(False, "--prepare", help="冻结修补范围，随后用 plan apply 确认"),
     apply: bool = typer.Option(
-        False, "--apply", help="应用安全修补；不移动/删除文件，不自动失效结论"
+        False, "--apply", help="无操作时返回 noop；有修补项时请先 --prepare"
     ),
 ) -> None:
-    _execute(
-        lambda session: recovery_service.apply(session)
-        if apply
-        else recovery_service.scan(session),
-        rendering.render_payload,
-    )
+    _require_choice(apply, prepare, message="--prepare 与 --apply 不可混用")
+
+    def action(session):
+        if prepare:
+            return recovery_service.prepare(session)
+        preview = recovery_service.scan(session)
+        if apply and preview["safe_count"]:
+            raise UsageError("请先 recover --prepare，再以 plan apply 和摘要确认范围")
+        if apply:
+            return {**preview, "status": "noop", "applied": []}
+        return preview
+
+    _execute(action, rendering.render_payload, read_only=not prepare)
 
 
 @app.command("backup", help="备份状态数据库（不修改原数据库）")
@@ -1344,6 +1455,7 @@ def cmd_backup(
     _execute(
         lambda session: doctor_service.backup_database(session, to),
         rendering.render_payload,
+        read_only=True,
     )
 
 
@@ -1401,7 +1513,7 @@ def cmd_env_list(
             session, run_id=run, module_id=module_id
         )
 
-    _execute(action, rendering.render_payload)
+    _execute(action, rendering.render_payload, read_only=True)
 
 
 @app.command("mcp", help="启动本地 stdio MCP 服务（需显式 --project）")

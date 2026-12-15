@@ -54,14 +54,14 @@ class ToolError(Exception):
         self.details = details or {}
 
 
-def _session(root: Path) -> Session:
-    return Session.open(project=str(root), interface="mcp")
-
-
-def _call(root: Path, fn, *, read_only: bool = False) -> dict[str, Any]:
+def _call(root: Path, fn, *, read_only: bool = True, approval: str | None = None) -> dict[str, Any]:
     session = None
     try:
-        session = Session.open(project=root, interface="mcp", read_only=True) if read_only else _session(root)
+        if not read_only:
+            _write_guard()
+            if not approval:
+                raise ToolError("approval_required", "此写入缺少 CLI 一次性授权，请改用本地 CLI")
+        session = Session.open(project=root, interface="mcp", read_only=read_only)
         data = fn(session)
         return {
             "ok": True,
@@ -157,36 +157,21 @@ def get_file_impact(
     section: str = "runs",
     offset: int = 0,
     limit: int = 20,
+    version_id: str | None = None,
 ) -> dict[str, Any]:
     return _call(
         root,
-        lambda s: overview.impact_page(s, path=path, section=section, offset=offset, limit=limit),
+        lambda s: overview.impact_page(s, path=path, section=section, offset=offset, limit=limit, version_id=version_id),
         read_only=True,
     )
 
 
 def get_project_status(root: Path, module_id: str | None = None) -> dict[str, Any]:
-    def action(session: Session):
-        mid = module_id
-        if module_id:
-            mid = session.repo.module(module_id)["id"]
-        return project_service.project_status(session, module_id=mid)
-
-    return _call(root, action)
+    return _call(root, lambda s: project_service.project_status(s, module_id=module_id))
 
 
 def get_project_policy(root: Path, module_id: str | None = None) -> dict[str, Any]:
-    def action(session: Session):
-        module = session.repo.module(module_id) if module_id else None
-        policy = session.bundle.applicable_to(module)
-        return {
-            "sources": session.bundle.sources,
-            "policy": policy.model_dump(),
-            "protected_paths": session.protected_paths(module),
-            "note": "规则未启用时不会被强制执行",
-        }
-
-    return _call(root, action)
+    return _call(root, lambda s: project_service.project_policy(s, module_id))
 
 
 def get_context(
@@ -228,12 +213,14 @@ def get_checkpoint(
     session_key: str | None = None,
     module_id: str | None = None,
     branch_id: str | None = None,
+    task_name: str | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     def action(session: Session):
-        if not any((checkpoint_id, session_key, module_id, branch_id)):
+        if not any((checkpoint_id, session_key, module_id, branch_id, task_id, task_name)):
             raise UsageError("请指定检查点 ID、会话键、模块或分支")
         checkpoint = checkpoints_service.show_checkpoint(
-            session, checkpoint_id=checkpoint_id, session_key=session_key,
+            session, checkpoint_id=checkpoint_id, session_key=session_key, task_id=task_id, task_name=task_name,
             module_id=module_id, branch_id=branch_id,
         )
         if checkpoint is None:
@@ -246,10 +233,11 @@ def get_checkpoint(
 def resume_session(
     root: Path, session_key: str, *, module_id: str | None = None, branch_id: str | None = None,
     detail: str = "full", max_chars: int | None = None, since: str | None = None, compare_session: str | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     def action(session: Session):
         handoff = checkpoints_service.resume_session(
-            session, session_key=session_key, module_id=module_id, branch_id=branch_id,
+            session, session_key=session_key, module_id=module_id, branch_id=branch_id, task_id=task_id,
             detail=detail, max_chars=max_chars, since=since, compare_session=compare_session,
         )
         if handoff is None:
@@ -319,10 +307,9 @@ def open_project(
 
 def create_branch(root: Path, name: str, tips: list[str], module_id: str | None = None) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         return branches_service.create_branch(session, name=name, tips=tips, module_id=module_id)
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def compare_branches(root: Path, branches: list[str]) -> dict[str, Any]:
@@ -433,43 +420,38 @@ def record_job_observation(
     root: Path, run_id: str, observation: ExternalJobObservationSpec | dict[str, Any]
 ) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         spec = ExternalJobObservationSpec.model_validate(observation)
         return external_jobs_service.record_job_observation(session, run_id, spec)
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def prepare_approval(root: Path, request: ApprovalSpec | dict[str, Any]) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         spec = APPROVAL_SPEC_ADAPTER.validate_python(request)
         return approvals_service.prepare_approval(session, spec)
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def register_analysis(root: Path, node_id: str, run_spec: RunSpec | dict[str, Any]) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         spec = RunSpec.model_validate(run_spec)
-        node = session.repo.node(node_id)
-        return nodes_service.register_run(session, node["id"], spec)
+        return nodes_service.register_run(session, node_id, spec)
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def finish_analysis(
     root: Path, run_id: str, finish_spec: FinishSpec | dict[str, Any], *, detail: str = "full"
 ) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         spec = FinishSpec.model_validate(finish_spec)
         run = nodes_service.resolve_run(session, run_id)
         result = nodes_service.finish_run(session, run["id"], spec)
         return _run_receipt(result) if detail == "compact" else result
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def _run_receipt(result: dict[str, Any]) -> dict[str, Any]:
@@ -490,18 +472,16 @@ def _run_receipt(result: dict[str, Any]) -> dict[str, Any]:
 
 def start_handoff(root: Path, node_id: str, spec: HandoffStart | dict[str, Any]) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         return _run_receipt(nodes_service.start_handoff(session, node_id, HandoffStart.model_validate(spec)))
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def finish_handoff(root: Path, run_id: str, spec: HandoffFinish | dict[str, Any]) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         return _run_receipt(nodes_service.finish_handoff(session, run_id, HandoffFinish.model_validate(spec)))
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def handoff_context(root: Path, query: str, target_node: str | None, target_module: str | None) -> dict[str, Any]:
@@ -518,20 +498,18 @@ def register_artifact(
     root: Path, artifact_spec: dict[str, Any], run_id: str | None = None
 ) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         spec = ArtifactSpec.model_validate(artifact_spec)
         if run_id:
             spec.producing_run_id = nodes_service.resolve_run(session, run_id)["id"]
         return artifacts_service.register_artifact(session, spec)
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 def save_checkpoint(
     root: Path, checkpoint_spec: CheckpointSpec | dict[str, Any], *, detail: str = "full", context_token: str | None = None, memory_token: str | None = None
 ) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         spec = CheckpointSpec.model_validate(checkpoint_spec)
         checkpoint = checkpoints_service.save_checkpoint(session, spec, context_token=context_token, memory_token=memory_token)
         if detail == "compact":
@@ -539,11 +517,11 @@ def save_checkpoint(
             return {
                 "id": checkpoint["id"],
                 "session_key": checkpoint["session_key"],
-                "task": {key: task[key] for key in ("task", "run_ids", "artifact_ids", "context_token", "memory_token") if key in task},
+                "task": {key: task[key] for key in ("task", "task_id", "step_id", "task_status", "run_ids", "artifact_ids", "context_token", "memory_token") if key in task},
             }
         return checkpoint
 
-    return _call(root, action)
+    return _call(root, action, read_only=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -551,7 +529,6 @@ def save_checkpoint(
 # --------------------------------------------------------------------------- #
 def invalidate_node(root: Path, approved_plan_token: str) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         plan = plans_service.resolve_token(session, approved_plan_token)
         if plan["kind"] != "invalidate":
             raise ToolError("scope_mismatch", "令牌不属于失效计划")
@@ -559,12 +536,11 @@ def invalidate_node(root: Path, approved_plan_token: str) -> dict[str, Any]:
             session, plan["id"], digest=plan["digest"], token=approved_plan_token
         )
 
-    return _call(root, action)
+    return _call(root, action, read_only=False, approval=approved_plan_token)
 
 
 def accept_branch(root: Path, approved_plan_token: str) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         plan = plans_service.resolve_token(session, approved_plan_token)
         if plan["kind"] != "accept":
             raise ToolError("scope_mismatch", "令牌不属于分支接受计划")
@@ -572,12 +548,11 @@ def accept_branch(root: Path, approved_plan_token: str) -> dict[str, Any]:
             session, plan["id"], digest=plan["digest"], token=approved_plan_token
         )
 
-    return _call(root, action)
+    return _call(root, action, read_only=False, approval=approved_plan_token)
 
 
 def prune_branch(root: Path, approved_plan_token: str) -> dict[str, Any]:
     def action(session: Session):
-        _write_guard()
         plan = plans_service.resolve_token(session, approved_plan_token)
         if plan["kind"] != "prune":
             raise ToolError("scope_mismatch", "令牌不属于剪枝计划")
@@ -585,4 +560,4 @@ def prune_branch(root: Path, approved_plan_token: str) -> dict[str, Any]:
             session, plan["id"], digest=plan["digest"], token=approved_plan_token
         )
 
-    return _call(root, action)
+    return _call(root, action, read_only=False, approval=approved_plan_token)

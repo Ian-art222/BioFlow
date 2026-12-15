@@ -3,6 +3,8 @@
 BioFlow 不绑定任何 AI 客户端，也不假设宿主支持 Hooks。CLI 与 MCP 共用同一服务层，
 因此"客户端是否能自动调用"只影响便利性，不影响状态正确性。
 
+4.0.0 实装、迁移前备份和程序回退见[升级手册](UPGRADE.md)。MCP 启动和读取使用只读连接。旧库需要迁移时先退出客户端，按手册在本机操作。
+
 ## 1. MCP（Codex、Claude Code 等）
 
 在客户端配置中加入（路径替换为实际安装位置）：
@@ -235,10 +237,17 @@ save_checkpoint(
     memory_token=base["data"]["token"],
 )
 # 下次连接到相同项目，且客户端仍有 base 的完整页面
-resume_session(**args, since="checkpoint")
+resume_session(**args, since=base["data"]["token"])
 ```
 
 示例假定已有标题为“核对登记”的检查点。保存时按实际任务填写本次检查点的全部信息，引用和待办不会自动补齐。
+仅在仍持有完整基准页时传原标识。已丢失页面或压缩后只剩文字摘要时，传 `since="lost"` 或 `start` 获取完整快照。
+结构化任务使用任务 ID、步骤和重开代次绑定基准，单传 `checkpoint` 返回完整快照。旧文本任务仍支持该简写。
+任务记忆令牌已更新，升级后请用 `start` 重新取页。常规视图与 Hook 压缩视图分别取页。
+记忆差量的 `base_token` 必须与本地快照匹配。Python 客户端可调用
+`bioflow.services.context_delta.merge_memory(snapshot, reply)` 合并两次响应的 `data` 并验证结果摘要。
+若验证失败，丢弃差量并重新取页。摘要只检查一致性，不用于授权。
+
 `memory_token` 和 `context_token` 可以同时保存，二者不能互换。保存需要同一进程中有效的比较摘要，
 且会话、模块、分支和任务标题要匹配。恢复使用原预算与范围。摘要仅含比较标记，不包含可恢复的原页正文。
 若原页已丢失，使用 `since="start"`。不保存摘要时，进程重启后未变化的页面仍可返回 unchanged，变化时通常返回新快照。
@@ -256,7 +265,10 @@ bioflow --json checkpoint memory --session-key review-42 --since-file ../memory.
 这些信息始终为未确认记录，不修改检查点原文或项目进度。
 
 默认取项目预算与 2,000 个紧凑 JSON 字符的较小值。按类别为错误、运行、下一步和成果预留空间。
-只核对最新检查点明确引用的前 12 个不同运行和前 12 个不同成果，优先展示不可用项。
+先核对最新检查点中全部不同运行和成果的状态及文件元数据，再按不可用、需复核、正常的顺序各展示最多 12 条。
+有风险时，`risk.count` 记录风险引用总数，并分别保留首个风险运行与成果的 ID。请暂停相关步骤并核对来源。
+存在风险或超过展示窗口时，`unchecked` 表示缺少登记记录而无法检查的引用数，`lookup` 给出补查方式。
+将占位符替换为返回的完整 ID。决策理由被裁剪时可用 `bioflow decision show --task-id TASK_ID` 核对原文。
 不展开运行的完整输入输出。每个文本项最多 160 个字符，每类最多展示 20 项。
 有裁剪时 `truncated=true`，`omitted` 按类别说明未展示的项数。完整记录请查 `get_checkpoint`。
 
@@ -586,7 +598,7 @@ change = get_context(**scope, since="checkpoint")
   运行参数、文件路径或文档正文。检查点自身的任务文字和引用仍按原有规则保存。若标识已被淘汰或摘要超过
   32 KiB，保存请求会失败且不写入。可缩小查询范围或改用 `index` 重新取页，也可不附摘要直接保存任务。
 - 通过 `get_handoff(session_key="review-42")` 的 `data.checkpoint.context_token` 核对本地页面身份。
-  `since="checkpoint"` 始终与该范围最近检查点的原始基准比较，使用原标识也可以匹配。
+  文本任务可用 `since="checkpoint"` 与该范围最近检查点的原始基准比较。结构化任务请传持有页面的原标识。
   保存本身可能改变当前页的检查点、修订号或游标。应用本轮变化后的继续刷新请传本轮返回的新标识。
 - 若最新检查点未保存摘要、原查询条件不符、摘要损坏或客户端不再持有对应首页，重新传 `since="start"`。
   新会话完全丢失上下文时，可先用 `get_handoff` 获取当前风险与任务，再按需读取 `index` 或 `summary`。

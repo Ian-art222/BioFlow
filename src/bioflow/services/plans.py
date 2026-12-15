@@ -121,6 +121,8 @@ def _check_plan_usable(session: Session, plan: dict[str, Any], digest: str | Non
             f"计划状态为 {plan['status']}，不能再次应用",
             details={"plan_id": plan["id"], "status": plan["status"]},
         )
+    if plan_digest(plan["kind"], plan["base_revision"], plan["request"], plan["plan"]) != plan["digest"]:
+        raise SafetyError("计划内容与摘要不一致，拒绝应用")
     if digest is not None and digest != plan["digest"]:
         raise SafetyError(
             "计划 digest 不匹配，可能被修改过",
@@ -182,7 +184,13 @@ def apply_plan(
                 "项目状态已变化，计划已过期",
                 details={"expected": plan["base_revision"], "current": current},
             )
-        if kind == "dependency_revision":
+        if kind == "proposal_withdrawal":
+            from .proposals import apply_withdrawal
+
+            if session.interface != "cli" or token is not None or not digest:
+                raise SafetyError("撤销提案仅允许本地 CLI 使用计划摘要应用")
+            result = apply_withdrawal(session, repo, tx, plan)
+        elif kind == "dependency_revision":
             from .dependency_versions import apply_revision
 
             if session.interface != "cli" or token is not None or not digest:
@@ -194,6 +202,12 @@ def apply_plan(
             if session.interface != "cli" or token is not None or not digest:
                 raise SafetyError("候选登记仅允许本地 CLI 使用计划摘要应用")
             result = apply_discovery(session, repo, tx, plan)
+        elif kind == "recover":
+            from .recovery import apply_frozen
+
+            if session.interface != "cli" or token:
+                raise SafetyError("一致性修补仅限本地 CLI 摘要确认")
+            result = apply_frozen(session, tx, plan["plan"])
         elif kind == "invalidate":
             from .nodes import apply_invalidation
 
@@ -274,12 +288,16 @@ def approve_plan(session: Session, plan_id: str, *, ttl_minutes: int = TOKEN_TTL
     with session.write(bump_revision=False) as tx:
         repo = Repository(tx.conn)
         plan = repo.plan(plan_id)
+        if plan["kind"] == "proposal_withdrawal":
+            raise SafetyError("撤销提案不签发令牌")
         if plan["kind"] == "dependency_revision":
             raise SafetyError("依赖修正不签发 MCP 令牌")
         if plan["kind"] == "discovery":
             raise SafetyError("候选登记不签发 MCP 令牌")
         if plan["kind"] in {"workspace_upgrade", "workspace_rollback"}:
             raise SafetyError("工作区升级或回滚不签发 MCP 令牌")
+        if plan["kind"] == "proposal_review" and repo.has_live_token(plan_id, now_iso()):
+            raise ConflictError("该提案已有有效授权")
         blockers = approval_blockers(plan, tx.revision)
         if blockers:
             raise ConflictError(

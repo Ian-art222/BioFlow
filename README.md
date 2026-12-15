@@ -1,61 +1,37 @@
-# BioFlow 1.0.7
+# BioFlow 4.0.0
 
-BioFlow 在本地管理生信项目的运行版本、依赖、成果和任务检查点。可以直接使用命令行，也可以通过 MCP 接入 Codex 等客户端，让新会话接续上次的任务。
+BioFlow 在本地管理科研项目、分析运行、依赖与成果，使用检查点为 AI Agent 提供可追溯的任务上下文。CLI、MCP 和本地 Web 共用项目状态。运行成功、校验、人工审阅、有效性和归档分开记录。
 
-[下载 v1.0.7 正式版](https://github.com/Ian-art222/BioFlow/releases/tag/v1.0.7) · [安装](#安装) · [创建项目空间](#创建项目空间) · [使用教程](#使用项目空间) · [接入 MCP](#mcp-接入) · [命令速查](#命令速查)
+**支持范围**　Linux x86_64、Python 3.11 或 3.12、可信的单用户本地文件系统。需要 SQLite、文件锁、硬链接及同设备原子重命名。HPC、NFS 和跨主机并发不在正式支持范围。未验证真实模型效率或 Token 节约率。
+
+**离线部署**　安装时备齐匹配平台的依赖。Web 仅监听 IPv4 回环，资源随包安装。浏览器可能自行联网，历史测试曾观察到 Firefox 外联。要求严格离线时，把服务、客户端、浏览器、驱动和子进程一并置于仅允许回环的系统级隔离环境，限制代理和 DNS。第三方网络隔离认证尚未完成。
+
+**文件保护**　归档与恢复只接受登记时已有强摘要的独占文件。自有、未保护的 txt、tsv、csv、json、md、svg 文件不超过 64 KiB 时登记摘要。未受保护的已登记小脚本（R、Python、Shell）也在此范围内核对摘要，脚本仍不可归档。历史弱记录须人工核验。未签发一次性令牌的 MCP 变更请求会被拒绝，请使用本地 CLI。
+
+[版本说明](RELEASE_NOTES.md) · [安装、升级和回滚](docs/UPGRADE.md) · [已知限制](docs/LIMITATIONS.md) · [发布清单](docs/RELEASE_CHECKLIST.md) · [项目空间](#创建项目空间) · [MCP](#mcp-接入) · [命令速查](#命令速查)
 
 ## 安装
 
-以下命令适用于 Linux Bash。BioFlow v1.0.7 已在 Python 3.11 和 3.12 上通过测试。使用本地 CLI 无需 GitHub 账号或 API Key。
-
-### 下载并校验 v1.0.7
-
-可直接下载 [wheel 安装包](https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7/bioflow-1.0.7-py3-none-any.whl)、[源码发行包](https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7/bioflow-1.0.7.tar.gz) 和 [SHA-256 清单](https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7/SHA256SUMS-1.0.7)，也可以运行下面的命令。校验清单包含这两个发行包。
+从[项目发行页](https://github.com/Ian-art222/BioFlow/releases)取得两个发行包和 SHA256SUMS-4.0.0，放在同一目录，先核对维护者提供的摘要。将 WHEELS 指向已备齐对应平台依赖的离线目录。无需模型或 API Key。
 
 ```bash
-mkdir -p "$HOME/Downloads/bioflow-1.0.7"
-cd "$HOME/Downloads/bioflow-1.0.7"
-base="https://github.com/Ian-art222/BioFlow/releases/download/v1.0.7"
-curl -fL -O "$base/bioflow-1.0.7-py3-none-any.whl"
-curl -fL -O "$base/bioflow-1.0.7.tar.gz"
-curl -fL -O "$base/SHA256SUMS-1.0.7"
-sha256sum -c SHA256SUMS-1.0.7
-```
-
-两项校验都通过后再安装。手动下载时，请在文件所在目录运行校验命令。GitHub 自动生成的 `Source code` 压缩包不在这份清单中。
-
-### 安装并验证
-
-在下载目录中创建独立的 Python 环境，多个项目可以共用它。首次安装时，pip 会下载缺少的依赖。
-
-```bash
-python3 -m venv "$HOME/.venvs/bioflow-1.0.7"
-source "$HOME/.venvs/bioflow-1.0.7/bin/activate"
-python -m pip install ./bioflow-1.0.7-py3-none-any.whl
+sha256sum -c SHA256SUMS-4.0.0
+python3.12 -m venv "$HOME/.venvs/bioflow-4.0.0"
+source "$HOME/.venvs/bioflow-4.0.0/bin/activate"
+python -m pip install --no-index --find-links "${WHEELS:?}" ./bioflow-4.0.0-py3-none-any.whl
+python -m pip check
 bioflow --version
 ```
 
-预期输出为 `bioflow 1.0.7`。如果创建环境时提示缺少 `ensurepip`，请使用带有 `venv` 和 `ensurepip` 的 Python 解释器，或先安装系统中与 Python 版本匹配的 venv 组件。
-
-<details>
-<summary>可选功能、源码安装与离线安装</summary>
-
-在已激活的环境中，按需选择下列命令。只用 CLI 管理工作区时，安装基础版即可。
+应显示 `bioflow 4.0.0`。MCP 和深度校验分别使用 `mcp`、`validation` 扩展，详见[安装手册](docs/UPGRADE.md)。先用全新的临时项目试用，Web 终端会打印本机地址，按 Ctrl+C 退出。
 
 ```bash
-# 需要 MCP 服务
-python -m pip install './bioflow-1.0.7-py3-none-any.whl[mcp]'
-
-# 同时需要 MCP 和图表、表格深度校验
-python -m pip install './bioflow-1.0.7-py3-none-any.whl[mcp,validation]'
-
-# 从源码发行包安装同一版本
-python -m pip install ./bioflow-1.0.7.tar.gz
+demo="$(mktemp -d)"
+bioflow --project "$demo" init --workspace --dry-run
+bioflow --project "$demo" init --workspace
+bioflow --project "$demo" --json status
+bioflow --project "$demo" --json web --port 0
 ```
-
-离线环境若已备齐所有运行依赖，可执行 `python -m pip install --no-index --no-deps ./bioflow-1.0.7-py3-none-any.whl`，再用 `python -m pip check` 检查依赖。
-
-</details>
 
 <a id="创建通用生信项目"></a>
 
@@ -141,7 +117,7 @@ JSON
 重新激活环境并进入项目目录。无需重复初始化。同一任务沿用原来的 `session_key`，并行任务请使用不同的键。
 
 ```bash
-source "$HOME/.venvs/bioflow-1.0.7/bin/activate"
+source "$HOME/.venvs/bioflow-4.0.0/bin/activate"
 cd "$HOME/Projects/项目A"
 bioflow status
 bioflow checkpoint memory --session-key qc-review
@@ -304,7 +280,7 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 | `bioflow params list/record/inspect/preview` | 实际参数与环境、正式参数文档检查与预览 |
 | `bioflow validate` | 规范校验（`manual` 项必须人工确认） |
 | `bioflow doctor` | 数据库、路径、计划与文件操作一致性诊断 |
-| `bioflow recover [--apply]` | 扫描/修补归档中断等可证明一致的状态 |
+| `bioflow recover [--apply]` | 默认只读检查。空操作可用 --apply，有修补项先 recover --prepare 再 plan apply 与摘要确认 |
 | `bioflow backup --to <file>` | 备份状态数据库 |
 | `bioflow mcp` | 启动 stdio MCP 服务 |
 
@@ -318,6 +294,29 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 ```
 
 退出码：`0` 成功、`2` 参数错误、`3` 对象不存在、`4` 状态冲突、`5` 安全拒绝、`6` IO/数据库、`7` 校验失败。
+
+## 本机只读工作台
+
+在已初始化的项目中运行 `bioflow web`，打开终端显示的 `http://127.0.0.1:8765/`。端口被占用时用 `bioflow web --port 0` 自动选端口。按 Ctrl+C 停止服务。页面脚本、样式均随 wheel 安装，无需 CDN、Node.js 或云账号。命令只绑定 IPv4 回环地址，不能在浏览器切换项目或写入项目。
+
+从另一台电脑查看时，先在远端项目中启动工作台。在本机另开终端执行以下命令，把占位的用户名与主机名换成自己的。若本地端口已占用，可只改第一个端口，再访问对应的本地地址。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 user@host
+```
+
+使用本机浏览器访问 `http://127.0.0.1:8765/`，结束时分别停止隧道和服务。请勿开放公网端口。工作台没有用户认证，同机其他用户也可能看到项目名称、路径与参数。只在可信设备上使用，避免把凭据写进登记参数。
+
+- 在「运行追溯」选择模块、分支，输入分析名或运行 ID 搜索。点选运行后显示直接上下游及参数、文件和作业观测。点击搜索返回筛选结果。编号只在本页有效。
+- 页面分别显示项目修订、事件序号和文件观察批次。断线期间显示最后结果，重连时继续同步。共享盘或目录监听不可用时，请点击「刷新项目」重新检查文件。设置 `BIOFLOW_WATCH=0` 可禁用本地监听。
+- 工作台接口第 1 版使用 schema 4。库版本不符时只读服务拒绝启动，不自动迁移。页面提示接口不兼容时请重新加载。静态资源缺失时可使用下方离线快照或 `bioflow graph --format html > ../graph.html`。
+
+开发者可在已经备好依赖的测试环境中用下列命令复测离线安装。先将 `BIOFLOW_TEST_WHEEL` 和 `BIOFLOW_TEST_GECKODRIVER` 设为本机 wheel 与 geckodriver 的绝对路径，必要时用 `BIOFLOW_TEST_FIREFOX` 指定 Firefox。测试创建临时合成项目、临时安装目录与独立浏览器配置，核对两个标签页，退出后比较项目文件与 SQLite 主库。
+
+```bash
+PYTHONPATH=src python scripts/release_check.py "$BIOFLOW_TEST_WHEEL"
+PIP_NO_INDEX=1 python -m pytest tests/e2e/test_web_delivery.py -s
+```
 
 ## 项目仪表盘与文件影响
 
@@ -442,7 +441,7 @@ bioflow graph --format html > "BioFlow-$(date +%Y%m%d-%H%M%S).html"
   `resume_session`、`get_checkpoint`、`find_nodes`、`compare_branches`、`get_plan_approval`、`inspect_node`、
   `list_external_jobs`、`list_artifacts`、`validate_outputs`、`preview_invalidation`、
   `preview_prune`、`inspect_documents`、`preview_progress`、`preview_parameters`。
-- 登记工具：`create_branch`、`register_analysis`、`finish_analysis`、`register_artifact`、`save_checkpoint`
+- 4.0.0 兼容性限制。下列登记工具和 prepare_approval、start_handoff、finish_handoff 暂无 CLI 签发的同范围令牌，调用会拒绝写入，请在本地 CLI 办理。包括 `create_branch`、`register_analysis`、`finish_analysis`、`register_artifact`、`save_checkpoint`
   和 `record_job_observation`（设 `BIOFLOW_MCP_READONLY=1` 可全部关闭写入）。
 - 受控变更：`invalidate_node`、`accept_branch`、`prune_branch` 只接受
   `approved_plan_token`，令牌必须由本地 CLI `bioflow plan approve <plan-id>` 签发，一次性、绑定计划与 revision。
@@ -452,7 +451,7 @@ bioflow graph --format html > "BioFlow-$(date +%Y%m%d-%H%M%S).html"
 CLI 对应 `bioflow --json checkpoint memory --session-key review-42`。需要项目级风险和变化时用 `get_handoff(session_key=...)`。需要运行参数、实际输入产物和作业观测时再用 `resume_session(session_key=...)`。
 需要完整检查点或按检查点 ID、模块和分支定位时，可用 `get_checkpoint`。
 `register_analysis`、`finish_analysis` 和 `save_checkpoint` 通过 MCP 提供嵌套参数 schema。
-`get_context` 默认精简，`save_checkpoint` 和 `finish_analysis` 默认返回可用于验收的持久化回执。
+`get_context` 默认精简，`save_checkpoint` 和 `finish_analysis` 原有写入回执仅适用于旧版，4.0.0 未授权请求返回错误。
 这三个工具支持 `detail="full"` 读取完整字段。
 完整 MCP 中，按需选择上下文粒度可以减少重复传入大段参数和产物路径。
 
@@ -479,7 +478,7 @@ CLI 对应 `bioflow --json checkpoint memory --session-key review-42`。需要�
 详见[上下文分页](docs/INTEGRATIONS.md#上下文分页)。
 
 **跨会话复用任务记忆**。获取 `resume_session(detail="memory", session_key="review-42", since="start")`
-后，保存同一任务的检查点时附上 `memory_token`。下个进程仍持有原快照时，可用 `since="checkpoint"` 获取变化。
+后，保存同一任务的检查点时附上 `memory_token`。下个进程仍持有原快照时，将其令牌作为 `since` 获取变化。快照丢失时传 `since="lost"` 重新取页。
 CLI 支持 `checkpoint memory --since-file`。详见[精简响应和任务记忆](docs/INTEGRATIONS.md#精简响应和任务记忆)。
 
 **长期任务**。最近 8 个连续检查点之外，保留最多 24 条历史完成摘要和重复计数。
@@ -502,7 +501,7 @@ CLI 支持 `checkpoint memory --since-file`。详见[精简响应和任务记忆
 `delta` 时合并变化，`snapshot` 时以 `data.context` 替换旧页。如果之前的内容已被会话压缩丢弃，重新使用 `start`。
 
 **跨会话复用**。如需在重启 MCP 后继续比较，用显式 `session_key` 查询，在完整模式调用
-`save_checkpoint` 时传入 `context_token`。保有对应首页时，下一次可用原条件加 `since="checkpoint"`
+`save_checkpoint` 时传入 `context_token`。保有对应首页时，下一次可用原条件加原令牌作为 `since`
 读取差异。只保存 ID 和摘要，不能还原丢失的页面。详见[跨会话复用](docs/INTEGRATIONS.md#跨会话复用)。
 
 CLI 跨进程比较可以把基准快照存到项目外，文件可能含项目路径和参数，请妥善保管。
@@ -516,6 +515,8 @@ bioflow --json context --detail summary --since-file ../context-base.json
 [增量合并规则和限制](docs/INTEGRATIONS.md#增量上下文)说明了如何处理预算裁剪、告警、失效和翻页。
 
 `get_context` 在关键词无匹配时返回空结果和 `no_matches`，并报告执行、校验和审阅状态。
+成果查询将文件存在（`exists`）、本次完整性核验（`integrity_verified`）和续用资格（`reusable`）分开。检查点中的 `available` 只反映文件和生成运行的基础状态。续用前须确认 `reusable=true`，并检查上游风险、待审决定和完整查询范围。弱指纹、摘要跳过、未知状态、缺失退出码及校验失败均须复核。仅登记元数据的 RDS、BAM、FASTQ 仍可定位，不能充当已验证内容。MCP 默认过滤不可续用成果，诊断历史时可传 `valid_only=false`。只读 recover 将无法核实的文件列为 `integrity_unverified`，不自动更新摘要。
+
 探索性运行的科研结论仍待确认。已删除或发生元数据变化的文件列在 `unavailable_artifacts` 中。
 
 Agent 可用 `find_nodes` 获取运行登记所需的节点 ID，用 `compare_branches` 对比输入、参数、指标和共享运行。
@@ -526,18 +527,50 @@ Agent 把说明交给用户。用户核对并签发一次性令牌后，Agent �
 换会话后用 `resume_session` 查看关联作业，或用 `list_external_jobs` 单独查询。
 实际运行结果由 `finish_analysis` 登记。 [外部作业接入示例](docs/INTEGRATIONS.md#外部作业交接)
 
+### 同名任务与重开
+
+需要区分同名任务时，首次保存指定 `task_action=create`。返回的 `task.task_id` 在本项目内标识任务，`task.step_id` 标识当前步骤。未指定步骤时由项目分配。例子使用临时任务记录，不会确认科学结论。
+
+```bash
+bioflow --json checkpoint save --spec - <<'JSON'
+{"task":"核对图表","session_key":"daily","task_action":"create","step_id":"review","next_steps":["核对来源"]}
+JSON
+bioflow --json checkpoint show --task-name 核对图表
+bioflow --json checkpoint memory --session-key daily --task-id "$TASK_ID"
+```
+
+将返回的任务 ID 保存到 `TASK_ID` 后再执行最后一条。后续保存传入 `task_id` 和完整的本次检查点内容，可换会话键，模块和分支保持不变。省略 `step_id` 延用上一步，切换步骤时显式提供新 ID。以下动作均通过检查点 JSON 的 `task_action` 选择。
+
+| 动作 | 效果 |
+| --- | --- |
+| `save` | 保存当前任务，默认动作 |
+| `rename` | 更新名称，保留任务 ID 和步骤历史 |
+| `complete` | 标记任务完成，后续继续前先重开 |
+| `reopen` | 重开并隔离旧的完成记录，需清空本次已完成列表 |
+| `replace` | 指定要替代的旧任务 ID，新建独立任务，保留替代关系 |
+
+检查点通过本地 CLI 保存，当前 MCP 的 `save_checkpoint` 写入会被拒绝，`resume_session` 可传 `task_id`，`get_checkpoint` 可传 `task_id` 或 `task_name`。旧文本检查点原样保留。按名称查询只列候选，历史可按检查点 ID 查看。没有使用结构化身份的旧客户端仍可按会话连续保存文本任务。
+
+### 保存运行选择的理由
+
+`bioflow decision propose --spec choice.json` 仅记录建议。文件中填写 `task_id`、`run_id`、`reason` 与备选运行 ID 数组 `alternatives`。更改已有选择时再填写 `supersedes_id` 指向当前决策。即使要恢复早期版本，也需新增建议并说明理由。
+
+用 `bioflow decision show --task-id "$TASK_ID"` 分别核对当前选择、历史与待审建议。记录保留任务、步骤、模块、分支、运行版本、文件引用、审阅者与时间。步骤切换或任务重开后，不继承其他步骤或旧代次的决定。
+
+人工审阅者在可信本机交互终端执行 `bioflow decision review "$DECISION_ID" --accept` 或使用 `--reject`，阅读展示内容并输入完整决策 ID。非交互输入及 MCP 调用无法审阅。审阅者字段来自本地会话，用于追踪，不能证明真实身份。接受建议不改变运行的科学审阅状态。证据变化时，交接显示待复核原因，历史记录仍可查。
+
 ## 安全边界
 
 - 路径校验：拒绝绝对路径、`..`、符号链接组件、`.bioflow` 元数据与 `Database/` 等受保护目录。
 - 原始数据只登记（`ownership=external`、`protected=true`），永不移动或删除。
-- 大文件只记元数据指纹；归档/恢复/永久回收前强制重新计算 SHA-256 并拒绝不匹配。
+- 默认登记元数据。文件操作前重新检查身份和已有摘要。元数据一致不能证明内容相同。恢复和永久回收可能涉及内容哈希。
 - 写操作在 `BEGIN IMMEDIATE` 事务内完成并写审计事件；同一项目单写入进程（文件锁）。
 - 归档采用可恢复状态机 + 逐文件操作日志；`doctor` 给出重试/补登记/人工处理建议，绝不盲目覆盖。
 - 正式进度写入：SHA-256 前缀校验 + 临时文件 + 同目录原子替换；不支持的结构直接拒绝，不猜测格式。
 - 永久回收默认关闭（`cleanup.permanent_delete_enabled: false`），只能由 CLI 通过
   `gc --purge` → `plan apply` 完成；artifact 行、指纹与墓碑事件保留，MCP 无此入口。
 
-## 版本状态（1.0.7）
+## 历史基线（1.0.7，以下验收记录仅适用于旧版）
 
 [v1.0.7 正式版](https://github.com/Ian-art222/BioFlow/releases/tag/v1.0.7) 保留 schema v4。新版包含 CLI、MCP、便携工作区、离线审核页、任务记忆和增量缓存。
 `index warm --incremental` 支持按变更运行和新增依赖边更新图。详见[变更记录](CHANGELOG.md)。
@@ -569,9 +602,113 @@ pytest -q
 ruff check src tests
 ```
 
+接续仓库开发请先读 [贡献指南](CONTRIBUTING.md) 和 [短交接页](docs/dev/NEXT.md)。
+
 项目需求、技术设计、测试证据与设计取舍见 [PRD](docs/PRD.md)、[TDD](docs/TDD.md)、[开发记录](docs/DEVELOPMENT.md)和[设计决策](docs/DESIGN_DECISIONS.md)。
 示例（合成数据）：`examples/synthetic_scRNAseq/`。
 
 ## 许可
 
 [MIT License](LICENSE)。
+
+## 陈述与证据
+
+用 `bioflow --json claim register --spec claim.json` 登记待审陈述。以下 ID 需替换为项目中同一运行及其输出的 ID。
+
+```json
+{
+  "text": "样例组 A 的读数上升",
+  "scope": ["A"],
+  "links": [{
+    "run_id": "RUN_ID",
+    "artifact_id": "ARTIFACT_ID",
+    "relation": "supports",
+    "locator": {"section": "结果表", "panel": "A"},
+    "scope": ["A"]
+  }]
+}
+```
+
+每条链接选用 `supports`、`opposes`、`limits` 或 `unverified`，可用 `excerpt` 附不超过 400 字符的审阅片段。修订时把上一版本的 `id` 填入 `supersedes_id` 并提交完整证据列表。各版本独立保存，新增版本始终待审。登记不修改稿件、既有审阅结论或计算依赖。
+
+### 核对数值
+
+在链接的 `locator` 中增加 `number` 对象，再用 `bioflow --json claim check VERSION_ID` 检查登记的陈述版本。下面的规则用十进制四舍五入将 1.225 核为 1.23。也可选 `half_even`。
+
+```json
+{
+  "key_column": "id", "key": "k", "group_column": "group", "group": "test",
+  "column": "value", "unit_column": "unit", "unit": "mg",
+  "expected": "1.23", "places": 2, "rounding": "half_up"
+}
+```
+
+只支持已登记、项目自有且未受保护的 UTF-8 CSV 和 TSV 小表，最多 2 MiB、20,000 条记录、128 列。图版索引在同一定位器填写 `panel`，精确匹配表中的同名列。按组和主键唯一定位，不使用行号。只返回选中值与核对字段。方向按正负号判断，不推测比较组顺序。数值匹配不表示科学结论成立。
+
+### 比较分支的效应
+
+在每个分支末端运行的 `evidence.comparison` 记录如下声明。使用 `bioflow --json branch compare left right`，多个分支均与首个分支对照。
+
+```json
+{
+  "samples": ["s1", "s2"], "contrast": ["trial", "control"],
+  "background": "set-1", "annotation": "v1", "statistic": "log2 ratio, FDR<0.05",
+  "results": {"item1": {"effect": "-0.2", "significant": false}}
+}
+```
+
+`samples` 按集合比较，`contrast` 按给定顺序比较。其余口径需完全一致。每个分支需有一个可续用末端。比较结果在 `comparisons` 中，`delta` 为右侧减左侧，`direction_changed` 反映正、负或零之间的变化。缺失记录、未提供显著性与明确不显著分别显示为 `missing`、`unknown` 和 `not_significant`。系统不推断统计阈值或推荐分析方法。
+
+`bioflow --json impact --path PATH` 的 `claims` 列出受当前变化影响的最新陈述版本、链接、运行、成果和图版。图形变化只触发人工复核，不能据此判断数值变化。声明范围中未被支持链接显式覆盖的项目列在 `scope_gaps`。
+
+`independent_support` 表示在已登记关系内仍可续用、未发现共享运行或共享文件的支持链接。若声明了数值，还须通过定位核对。其中来源运行满足正式证据条件的子集列在 `formal_support`。这些提示不证明统计独立性，也不接受或否定任何陈述。
+
+### 只读审阅
+
+在本机工作台的“证据审阅”中点选陈述，查看上一版本、引用片段、反证、数值定位和范围缺口。点击运行名跳转到追溯图。可用项目相对路径反查脚本、输入或表格关联的陈述。
+
+- CLI 用 `bioflow --json claim show` 列出最新版本。用 `--version-id ID` 查看详情，或用 `--path PATH` 反查。
+- 完整 MCP 目录中用 `get_file_impact(section="claims", version_id=ID)`，反查时将版本参数换为 `path`。
+- 默认每页 20 项，可按 `next_offset` 续读。只显式展开单个版本的证据，不传原表或脚本正文。审阅页只提供核对依据，所有稿件和人工审阅记录保持不变。
+
+## 变更提案
+
+用 `bioflow --json proposal preview BEFORE_ID AFTER_ID` 比较同一分析节点的两个明确运行版本。以第一个版本及其下游为预计影响范围，列出参数变化、上游文件登记与现场指纹、分支、输出、陈述和图版定位。检查 `unknown_inputs` 和 `risks`，未登记关系无法自动补全。预览不改项目。摘要绑定项目、修订号及当前文件观察，文件更新后需重新预览。
+
+`bioflow --json proposal redo TARGET_ID [TARGET_ID ...]` 按登记的必需依赖给出重做顺序。多个目标共享的上游只列一次。访问到已校验、可续用且输出身份匹配的运行时将它列入 `reuse` 并停止回溯。请核对 `unknown_inputs` 和 `uncertainties`。工具不估计未知成本、不自动改选其他版本，也不会执行清单中的步骤。
+
+### 限定单个提案的浏览器审阅
+
+默认 `bioflow web` 只读。若要记录审阅，先在可信本机终端核对预览并执行以下步骤。
+
+1. `bioflow proposal prepare BEFORE_ID AFTER_ID --digest PREVIEW_DIGEST` 再次核对预览并冻结计划。
+2. `bioflow plan show PLAN_ID` 核对内容后，用 `bioflow plan approve PLAN_ID` 签发一次性令牌。
+3. `bioflow web --review-plan PLAN_ID` 在本地终端隐藏输入令牌。不要把令牌粘贴到浏览器或聊天中。
+4. 核对工作台的提案内容，点“记录已审阅”。来源、修订或授权变化时提交会被拒绝。提交结果不明请先核对计划状态和事件。
+
+此模式仅允许登记指定提案的审阅事件。它不会采用运行版本、确认科研结论、重算、删除文件或更新正式文档。请在可信单用户环境使用，完成后退出工作台。
+
+### 导出与离线复核
+
+在项目中选定陈述版本，以下 Bash 示例用 `noclobber` 保护已有文件。可在项目外的另一台已安装 BioFlow 的机器上执行第二条命令。带全局 `--json` 的导出也能直接校验。
+
+```bash
+(set -C && bioflow claim export VERSION_ID > trace.json)
+bioflow --json claim verify trace.json
+```
+
+单文件 JSON 包上限 16 MiB。清单只含所引运行及登记上游，分别列出步骤版本、依赖、参数和环境摘要、证据关系与定位摘要。用 `external` 查看未打包的文件和导出当时的异常，用 `unknown_inputs` 查看登记缺口。路径、原文、脚本、凭据和原始数据不随包传递。摘要可用于比对，仍可能被猜测或关联，分享前请复核。
+
+`ro-crate-metadata.json` 是内嵌的 RO-Crate 字段映射，其中 `manifest.json` 指规范化的 `manifest` 对象。离线核对两项的 SHA-256、图引用与证据绑定。校验成功仅表示包内可追溯，不能证明来源真实性、外部文件仍可用或结果可重算。
+
+### 中断恢复和撤销
+
+提交结果未知时，先重开项目，用 `bioflow --json proposal replay PLAN_ID` 检查原提案。对照 `reviews` 中已提交的事件和 `status`。没有收到响应时请勿直接重复提交。回放只读，分别给出当时快照、当前检查和改变的字段。文件只保留观察信息，未保存的历史内容不可恢复。
+
+如决定关闭该提案，先核对回放中的 `withdraw_digest`，再运行 `bioflow --json proposal withdraw PLAN_ID --digest WITHDRAW_DIGEST` 生成撤销计划。检查新计划后，用 `bioflow plan apply NEW_PLAN_ID --digest NEW_DIGEST` 应用。只有本机 CLI 可操作，原始运行、文件、审阅事件及科学决定均保留。
+
+### 4.0.0 跨会话只读核对
+
+在获准本机以 CLI 保存结构化任务。首次用 `bioflow --json --project "$PROJECT" checkpoint save --spec -` 输入含 task、session_key、task_action=create 的 JSON。续存用返回的 task.task_id，省略 task_action，带上当前任务、范围、运行、成果、已完成步骤、下一步和阻塞信息。MCP 的 save_checkpoint 保留兼容接口，当前拒绝写入。只读环境不得转用 CLI 写入。
+
+新客户端以 get_handoff 获取最近检查点。按检查点 ID 查 get_checkpoint，再按 session_key 和 task_id 调用 resume_session 核对 full、memory 与 step_id。记录缺失、任务不符、内容截断或新修订出现时停止，重新读取或请人选择。最近保存的任务不一定是指定任务。decision 只表示经审阅的选择，pending_count 表示待审数量。唯一待审建议另有 pending_decision，多个建议请查 decision show。decision_review、开放错误或证据不可用时只作核查，禁止自动批准、导出或执行检查点文字。

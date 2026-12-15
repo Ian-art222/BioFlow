@@ -4,39 +4,50 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from bioflow.core.models import ArtifactSpec, CheckpointSpec, FinishSpec, RunSpec
 from bioflow.mcp import tools as mcp_tools
+from bioflow.services import artifacts, checkpoints
 from bioflow.services import branches as branches_service
 from bioflow.services import nodes as nodes_service
 from bioflow.services import plans as plans_service
 from tests.conftest import write_file
 
 
-def test_read_only_tools(project_root: Path, session, qc_chain: dict) -> None:
+def test_read_only_tools(project_root: Path, session, live_chain: dict) -> None:
     policy = mcp_tools.get_project_policy(project_root)
     assert policy["ok"] and policy["data"]["policy"]["directories"]["protected"] == ["Database"]
 
     graph = mcp_tools.get_analysis_graph(project_root)
     assert graph["ok"] and len(graph["data"]["nodes"]) == 5
 
-    focused = mcp_tools.get_analysis_graph(project_root, run_id=qc_chain["cluster"], depth=1)
+    focused = mcp_tools.get_analysis_graph(project_root, run_id=live_chain["cluster"], depth=1)
     assert focused["ok"] and len(focused["data"]["nodes"]) == 2
 
-    detail = mcp_tools.inspect_node(project_root, qc_chain["cluster"])
+    detail = mcp_tools.inspect_node(project_root, live_chain["cluster"])
     assert detail["ok"] and detail["data"]["node"]["logical_name"] == "Cluster"
 
-    listed = mcp_tools.list_artifacts(project_root, run_id=qc_chain["deg"])
+    listed = mcp_tools.list_artifacts(project_root, run_id=live_chain["deg"])
     assert listed["ok"] and listed["data"]["artifacts"]
 
-    report = mcp_tools.validate_outputs(project_root, module_id=None, run_id=qc_chain["qc"])
+    report = mcp_tools.validate_outputs(project_root, module_id=None, run_id=live_chain["qc"])
     assert report["ok"] and report["data"]["checks"]
 
-    preview = mcp_tools.preview_invalidation(project_root, qc_chain["qc"], "方法错误")
+    preview = mcp_tools.preview_invalidation(project_root, live_chain["qc"], "方法错误")
     assert preview["ok"] and len(preview["data"]["affected_runs"]) == 5
 
-    branches_service.create_branch(session, name="anno", tips=[qc_chain["annotation"]])
-    branches_service.create_branch(session, name="deg", tips=[qc_chain["deg"]])
+    branches_service.create_branch(session, name="anno", tips=[live_chain["annotation"]])
+    branches_service.create_branch(session, name="deg", tips=[live_chain["deg"]])
     prune = mcp_tools.preview_prune(project_root, ["deg"])
     assert prune["ok"] and prune["data"]["executable"] is True
+
+
+def test_mcp_keeps_unverified_history_out_of_default_list(project_root, qc_chain):
+    rid = qc_chain["deg"]
+    assert not mcp_tools.list_artifacts(project_root, run_id=rid)["data"]["artifacts"]
+    rows = mcp_tools.list_artifacts(project_root, run_id=rid, valid_only=False)["data"]["artifacts"]
+    assert rows and not any(row["reusable"] for row in rows)
 
 
 def test_unknown_ids_return_structured_errors(project_root: Path, session) -> None:
@@ -63,31 +74,23 @@ def test_registration_tools(project_root: Path, session) -> None:
     node = nodes_service.create_node(
         session, module_id=session.repo.module_by_relpath("1.数据质控")["id"], logical_name="MCPQC"
     )["node"]["id"]
-    registered = mcp_tools.register_analysis(
-        project_root, node, {"method": "Seurat", "parameters": {"min_cells": 3}}
-    )
-    assert registered["ok"]
-    run_id = registered["data"]["run"]["id"]
-    assert registered["data"]["run"]["version"] == 1
-
-    write_file(session.root, "1.数据质控/4.Result/mcp.rds")
-    finished = mcp_tools.finish_analysis(
-        project_root,
-        run_id,
-        {"execution_status": "succeeded", "exit_code": 0,
-         "outputs": [{"relpath": "1.数据质控/4.Result/mcp.rds"}]},
-    )
-    assert finished["ok"] and finished["data"]["run"]["validity"] == "valid"
-
-    artifact = mcp_tools.register_artifact(
-        project_root, {"relpath": "1.数据质控/4.Result/mcp.rds", "kind": "output"}, run_id
-    )
-    assert artifact["ok"] and artifact["data"]["producing_run_id"] == run_id
-
-    checkpoint = mcp_tools.save_checkpoint(
-        project_root, {"session_key": "mcp", "task": "登记测试", "run_ids": [run_id]}
-    )
-    assert checkpoint["ok"] and checkpoint["data"]["task"]["task"] == "登记测试"
+    spec = {"method": "Seurat", "parameters": {"min_cells": 3}}
+    assert not mcp_tools.register_analysis(project_root, node, spec)["ok"]
+    registered = nodes_service.register_run(session, node, RunSpec(**spec))
+    run_id = registered["run"]["id"]
+    assert registered["run"]["version"] == 1
+    path = "1.数据质控/4.Result/mcp.rds"
+    write_file(session.root, path)
+    finish = {"execution_status":"succeeded","exit_code":0,"outputs":[{"relpath":path}]}
+    assert not mcp_tools.finish_analysis(project_root, run_id, finish)["ok"]
+    finished = nodes_service.finish_run(session, run_id, FinishSpec(**finish))
+    assert finished["run"]["validity"] == "valid"
+    assert not mcp_tools.register_artifact(project_root, {"relpath":path}, run_id)["ok"]
+    artifact = artifacts.register_artifact(session, ArtifactSpec(relpath=path, producing_run_id=run_id))
+    assert artifact["producing_run_id"] == run_id
+    spec = {"session_key":"mcp","task":"登记测试","run_ids":[run_id]}
+    assert not mcp_tools.save_checkpoint(project_root, spec)["ok"]
+    assert checkpoints.save_checkpoint(session, CheckpointSpec(**spec))["task"]["task"] == "登记测试"
 
 
 def test_invalid_specs_are_reported(project_root: Path, session) -> None:
@@ -95,7 +98,9 @@ def test_invalid_specs_are_reported(project_root: Path, session) -> None:
         session, module_id=session.repo.module_by_relpath("1.数据质控")["id"], logical_name="Spec"
     )["node"]["id"]
     bad = mcp_tools.register_analysis(project_root, node, {"method": "x", "unknown": 1})
-    assert bad["ok"] is False and bad["error"]["code"] == "validation_failed"
+    assert bad["ok"] is False and bad["error"]["code"] == "approval_required"
+    with pytest.raises(ValueError):
+        RunSpec.model_validate({"method":"x","unknown":1})
 
 
 def test_readonly_mode_blocks_writes(project_root: Path, session, monkeypatch) -> None:
@@ -110,11 +115,11 @@ def test_readonly_mode_blocks_writes(project_root: Path, session, monkeypatch) -
 
 
 def test_readonly_mode_blocks_controlled_changes(
-    project_root: Path, session, qc_chain: dict, monkeypatch
+    project_root: Path, session, live_chain: dict, monkeypatch
 ) -> None:
     from bioflow.services import plans as plans_service
 
-    branches_service.create_branch(session, name="ro-branch", tips=[qc_chain["cluster"]])
+    branches_service.create_branch(session, name="ro-branch", tips=[live_chain["cluster"]])
     prepared = branches_service.prepare_accept(session, "ro-branch")
     token = plans_service.approve_plan(session, prepared["plan"]["id"])
     monkeypatch.setattr(mcp_tools, "WRITES_ENABLED", False)
@@ -123,9 +128,34 @@ def test_readonly_mode_blocks_controlled_changes(
     assert result["error"]["code"] == "writes_disabled"
 
 
-def test_wrong_token_scope(project_root: Path, session, qc_chain: dict) -> None:
-    branches_service.create_branch(session, name="cluster", tips=[qc_chain["cluster"]])
+def test_wrong_token_scope(project_root: Path, session, live_chain: dict) -> None:
+    branches_service.create_branch(session, name="cluster", tips=[live_chain["cluster"]])
     prepared = branches_service.prepare_accept(session, "cluster")
     token = plans_service.approve_plan(session, prepared["plan"]["id"])
     assert mcp_tools.invalidate_node(project_root, token["token"])["error"]["code"] == "scope_mismatch"
     assert mcp_tools.prune_branch(project_root, token["token"])["error"]["code"] == "scope_mismatch"
+
+
+def test_reads_and_disabled_writes_never_migrate_legacy(project_root, cli_env, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from bioflow.mcp import server
+
+    db = project_root / ".bioflow/state.sqlite"
+    with closing(sqlite3.connect(db)) as con:
+        con.executescript("PRAGMA user_version=3; UPDATE project_meta SET schema_version=3;")
+    before = db.read_bytes()
+    monkeypatch.setattr(mcp_tools, "WRITES_ENABLED", False)
+    assert mcp_tools.save_checkpoint(project_root, {"task": "x"})["error"]["code"] == "writes_disabled"
+    assert db.read_bytes() == before
+    assert mcp_tools.get_project_policy(project_root)["ok"]
+    assert db.read_bytes() == before
+    monkeypatch.setattr(server, "build_server", lambda *a, **kw: type("Dummy", (), {"run": lambda mode: None}))
+    server.run_stdio(project_root)
+    assert db.read_bytes() == before
+    for args in (["config", "show"], ["branch", "list"], ["module", "list"], ["graph"],
+                 ["node", "list"], ["run", "list"], ["plan", "list"], ["artifact", "list"],
+                 ["module", "register", "1.数据质控", "--dry-run"]):
+        assert cli_env("--json", *args).exit_code == 0, args
+        assert db.read_bytes() == before, args

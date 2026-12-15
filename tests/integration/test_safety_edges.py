@@ -54,11 +54,11 @@ def _attach(
 @pytest.fixture
 def owned_run(session: Session) -> str:
     node = make_node(session, "1.数据质控", "QC")
-    return make_run(session, node, outputs=["1.数据质控/4.Result/qc.rds"])
+    return make_run(session, node, outputs=["1.数据质控/4.Result/qc.tsv"])
 
 
 def test_normal_output_is_a_candidate(session: Session, owned_run: str) -> None:
-    assert _reasons_for(session, [owned_run], "1.数据质控/4.Result/qc.rds") == []
+    assert _reasons_for(session, [owned_run], "1.数据质控/4.Result/qc.tsv") == []
 
 
 def test_protected_and_foreign_ownership_are_blocked(session: Session, owned_run: str) -> None:
@@ -120,19 +120,19 @@ def test_unfinished_and_outside_runs_block_archiving(session: Session, owned_run
     artifact_id = next(
         a["id"]
         for a in session.repo.refs_of_run(owned_run)
-        if a["relpath"] == "1.数据质控/4.Result/qc.rds"
+        if a["relpath"] == "1.数据质控/4.Result/qc.tsv"
     )
     session.repo.add_ref(unfinished, artifact_id, "input")
 
-    outside = _reasons_for(session, [owned_run], "1.数据质控/4.Result/qc.rds")
+    outside = _reasons_for(session, [owned_run], "1.数据质控/4.Result/qc.tsv")
     assert any("保留运行" in r or "不在剪枝范围" in r for r in outside)
-    inside = _reasons_for(session, [owned_run, unfinished], "1.数据质控/4.Result/qc.rds")
+    inside = _reasons_for(session, [owned_run, unfinished], "1.数据质控/4.Result/qc.tsv")
     assert any("尚未结束" in r for r in inside)
 
 
 def test_fingerprint_drift_blocks_archiving(session: Session, owned_run: str) -> None:
-    (session.root / "1.数据质控/4.Result/qc.rds").write_text("rewritten", encoding="utf-8")
-    reasons = _reasons_for(session, [owned_run], "1.数据质控/4.Result/qc.rds")
+    (session.root / "1.数据质控/4.Result/qc.tsv").write_text("rewritten", encoding="utf-8")
+    reasons = _reasons_for(session, [owned_run], "1.数据质控/4.Result/qc.tsv")
     assert any("指纹" in r for r in reasons)
 
 
@@ -153,7 +153,7 @@ def test_node_name_conflict_and_dry_run(session: Session) -> None:
 
 def test_input_by_artifact_id(session: Session) -> None:
     node = make_node(session, "1.数据质控", "QC")
-    run = make_run(session, node, outputs=["1.数据质控/4.Result/qc.rds"])
+    run = make_run(session, node, outputs=["1.数据质控/4.Result/qc.tsv"])
     artifact_id = next(a["id"] for a in session.repo.refs_of_run(run) if a["ref_role"] == "output")
 
     write_file(session.root, "1.数据质控/4.Result/ref.csv")

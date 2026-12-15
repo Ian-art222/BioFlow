@@ -150,6 +150,29 @@ class Repository:
         )
         return event_id
 
+    def event_page(self, cursor):
+        """Resume by row id and event identity, even after a server restart."""
+        seq, _, identity = (cursor or "").partition("_")
+        if not cursor:
+            return self.event_tail(limit=10)[::-1], False, True
+        valid = seq.isdecimal() and len(seq) <= 18 and self.conn.execute(
+            "SELECT 1 FROM events WHERE rowid=? AND id=?", (int(seq), identity)
+        ).fetchone() is not None
+        rows = self._all("SELECT rowid AS seq,id,revision,action,created_at FROM events "
+                         "WHERE rowid>? ORDER BY rowid LIMIT 257", (int(seq) if valid else 0,))
+        return [dict(r) for r in rows[:256]], len(rows) > 256, not valid
+
+    def event_tail(self, *, limit: int = 65) -> list[dict]:
+        """Committed event order, without actors, paths or arbitrary payloads."""
+        return [
+            dict(row)
+            for row in self._all(
+                "SELECT rowid AS seq, id, revision, action, created_at"
+                " FROM events ORDER BY rowid DESC LIMIT ?",
+                (limit,),
+            )
+        ]
+
     def events(self, *, limit: int = 50, target_id: str | None = None) -> list[dict[str, Any]]:
         if target_id:
             rows = self._all(
@@ -302,13 +325,14 @@ class Repository:
     def inventory_baseline(self) -> dict[str, dict[str, Any]]:
         """Use the most recent registration per path, never an older active version."""
         rows = self._all(
-            "SELECT relpath, kind, storage_status, fingerprint_json FROM artifacts "
+            "SELECT relpath, kind, storage_status, protected, fingerprint_json FROM artifacts "
             "WHERE rowid IN (SELECT max(rowid) FROM artifacts GROUP BY relpath)"
         )
         return {
             r["relpath"]: {
                 "kind": r["kind"],
                 "status": r["storage_status"],
+                "protected": bool(r["protected"]),
                 "fingerprint": loads(r["fingerprint_json"], {}),
             }
             for r in rows
@@ -318,7 +342,7 @@ class Repository:
         updates = {}
         for placeholders, batch in _id_batches(ids):
             rows = self._all(
-                "SELECT a.relpath, a.kind, a.storage_status, a.fingerprint_json FROM artifacts t "
+                "SELECT a.relpath, a.kind, a.storage_status, a.protected, a.fingerprint_json FROM artifacts t "
                 "JOIN artifacts a ON a.rowid=(SELECT max(rowid) FROM artifacts WHERE relpath=t.relpath) "
                 f"WHERE t.id IN ({placeholders})", batch,
             )
@@ -327,6 +351,7 @@ class Repository:
             for row in rows:
                 updates[row["relpath"]] = {
                     "kind": row["kind"], "status": row["storage_status"],
+                    "protected": bool(row["protected"]),
                     "fingerprint": loads(row["fingerprint_json"], {}),
                 }
         return updates
@@ -433,6 +458,42 @@ class Repository:
                 run["params"] = loads(run.pop("params_json"))
             yield run
 
+    def search_fields(self, ids: set[str], promoted: set[str], literal: str) -> dict[str, dict]:
+        """Fetch scoring fields only for eligible, in-scope candidates.
+
+        A literal occurrence in live state supplements bounded FTS results.
+        The caller supplies a conservative substring, never a LIKE pattern.
+        """
+        result = {}
+        for marks, batch in _id_batches(ids):
+            hits = sorted(promoted.intersection(batch))
+            params = list(batch)
+            where = ""
+            if literal:
+                parts = [
+                    "instr(lower(n.logical_name),?)", "instr(lower(r.method),?)",
+                    "instr(lower(r.id),?)", "instr(lower(r.params_json),?)",
+                    "EXISTS (SELECT 1 FROM run_artifact_refs x JOIN artifacts a"
+                    " ON a.id=x.artifact_id WHERE x.run_id=r.id AND instr(lower(a.relpath),?))",
+                ]
+                params.extend([literal] * len(parts))
+                if hits:
+                    parts.insert(0, "r.id IN (" + ",".join("?" for _ in hits) + ")")
+                    params[len(batch):len(batch)] = hits
+                where = " AND (" + " OR ".join(parts) + ")"
+            sql = (
+                "SELECT r.id,n.logical_name,r.method,r.params_json,"
+                " (SELECT group_concat(a.relpath, ' ') FROM run_artifact_refs x"
+                " JOIN artifacts a ON a.id=x.artifact_id WHERE x.run_id=r.id) AS paths"
+                " FROM runs r JOIN nodes n ON n.id=r.node_id"
+                f" WHERE r.id IN ({marks})" + where
+            )
+            for row in self._all(sql, tuple(params)):
+                item = dict(row)
+                item["params"] = loads(item.pop("params_json"))
+                result[item["id"]] = item
+        return result
+
     def context_page(self, ids: set[str], *, params: bool) -> dict[str, dict]:
         fields = ", r.params_json" if params else ""
         result = {}
@@ -456,7 +517,8 @@ class Repository:
         result = {}
         for placeholders, batch in _id_batches(ids):
             for row in self._all(
-                "SELECT id, execution_status, validity, review_status, evidence_json"
+                "SELECT id, execution_status, validity, review_status, evidence_json,"
+                " validation_status, input_complete, script_ref"
                 f" FROM runs WHERE id IN ({placeholders})",
                 batch,
             ):
@@ -476,8 +538,10 @@ class Repository:
         if ids is not None:
             if not ids:
                 return []
-            placeholders = ",".join("?" * len(ids))
-            rows = self._all(f"SELECT * FROM runs WHERE id IN ({placeholders})", tuple(ids))
+            rows = [
+                row for marks, batch in _id_batches(set(ids))
+                for row in self._all(f"SELECT * FROM runs WHERE id IN ({marks})", batch)
+            ]
         elif node_id:
             rows = self._all(
                 "SELECT * FROM runs WHERE node_id = ? ORDER BY version", (node_id,)
@@ -596,6 +660,67 @@ class Repository:
         rows = self._all("SELECT DISTINCT parent_run_id, child_run_id FROM run_dependencies")
         return [(r["parent_run_id"], r["child_run_id"]) for r in rows]
 
+    def reachable(self, ids: set[str], *, upstream: bool) -> set[str]:
+        """Include seeds. UNION handles repeated paths and damaged cyclic graphs."""
+        if len(ids) > 500:
+            # Share the visited set across batches for large multi-source queries.
+            found = set(ids)
+            frontier = found.copy()
+            while frontier:
+                edges = self.adjacent_edges(frontier, upstream=upstream)
+                frontier = {a if upstream else b for a, b in edges} - found
+                found.update(frontier)
+            return found
+        source, target = ("child_run_id", "parent_run_id") if upstream else (
+            "parent_run_id", "child_run_id"
+        )
+        result = set(ids)
+        for marks, batch in _id_batches(ids):
+            rows = self._all(
+                "WITH RECURSIVE scope(id) AS ("
+                f" SELECT id FROM runs WHERE id IN ({marks})"
+                f" UNION SELECT d.{target} FROM scope s"
+                f" JOIN run_dependencies d ON d.{source}=s.id)"
+                " SELECT id FROM scope", batch,
+            )
+            result.update(r["id"] for r in rows)
+        return result
+
+    def externally_referenced(self, artifacts: set[str], inside: set[str]) -> set[str]:
+        result = set()
+        for marks, batch in _id_batches(artifacts):
+            rows = self._all(
+                f"SELECT artifact_id,run_id FROM run_artifact_refs WHERE artifact_id IN ({marks})",
+                batch,
+            )
+            result.update(r["artifact_id"] for r in rows if r["run_id"] not in inside)
+        return result
+
+    def branch_tips(self, ids: set[str]) -> dict[str, list[str]]:
+        result = {i: [] for i in ids}
+        for marks, batch in _id_batches(ids):
+            for row in self._all(
+                f"SELECT branch_id,run_id FROM branch_tips WHERE branch_id IN ({marks})", batch
+            ):
+                result[row["branch_id"]].append(row["run_id"])
+        return result
+
+    def upstream_edges(self, ids: set[str]) -> set[tuple[str, str]]:
+        """Return only edges reachable upstream from the requested runs."""
+        edges = set()
+        for placeholders, batch in _id_batches(ids):
+            rows = self._all(
+                "WITH RECURSIVE scope(id) AS ("
+                f" SELECT id FROM runs WHERE id IN ({placeholders})"
+                " UNION SELECT d.parent_run_id FROM scope s"
+                " JOIN run_dependencies d ON d.child_run_id=s.id)"
+                " SELECT d.parent_run_id, d.child_run_id FROM scope s"
+                " JOIN run_dependencies d ON d.child_run_id=s.id",
+                batch,
+            )
+            edges.update((row["parent_run_id"], row["child_run_id"]) for row in rows)
+        return edges
+
     def adjacent_edges(self, ids: set[str], *, upstream: bool) -> set[tuple[str, str]]:
         column = "child_run_id" if upstream else "parent_run_id"
         edges = set()
@@ -607,6 +732,48 @@ class Repository:
             )
             edges.update((r["parent_run_id"], r["child_run_id"]) for r in rows)
         return edges
+
+    def trace_page(self, *, module, branch, q, offset, limit):
+        scope = ""
+        args = []
+        if branch:
+            scope = (
+                "WITH RECURSIVE scope(id) AS ("
+                " SELECT run_id FROM branch_tips WHERE branch_id=?"
+                " UNION SELECT d.parent_run_id FROM scope s"
+                " JOIN run_dependencies d ON d.child_run_id=s.id)"
+            )
+            args.append(branch)
+        sql = scope + " SELECT r.id FROM runs r JOIN nodes n ON n.id=r.node_id"
+        if branch:
+            sql += " JOIN scope s ON s.id=r.id"
+        sql += " WHERE 1"
+        if module:
+            sql += " AND n.module_id=?"
+            args.append(module)
+        if q:
+            sql += " AND (instr(lower(n.logical_name),lower(?)) OR instr(r.id,lower(?)))"
+            args.extend([q, q])
+        sql += " ORDER BY r.rowid DESC LIMIT ? OFFSET ?"
+        return [row["id"] for row in self._all(sql, (*args, limit, offset))]
+
+    def trace_neighbors(self, run_id, offset, limit):
+        rows = self._all(
+            "SELECT parent_run_id AS id FROM run_dependencies WHERE child_run_id=?"
+            " UNION SELECT child_run_id FROM run_dependencies WHERE parent_run_id=?"
+            " ORDER BY id LIMIT ? OFFSET ?", (run_id, run_id, limit, offset)
+        )
+        return [row["id"] for row in rows]
+
+    def trace_edges(self, ids):
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        return [dict(row) for row in self._all(
+            "SELECT DISTINCT parent_run_id AS parent, child_run_id AS child FROM run_dependencies"
+            f" WHERE parent_run_id IN ({marks}) AND child_run_id IN ({marks})"
+            " ORDER BY parent, child", (*ids, *ids)
+        )]
 
     def graph_nodes(
         self, *, ids: set[str] | None = None, module_id: str | None = None,
@@ -682,6 +849,13 @@ class Repository:
     def find_artifact(self, artifact_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM artifacts WHERE id = ?", (artifact_id,))
         return _artifact(row) if row else None
+
+    def artifacts_by_id(self, ids: set[str]) -> dict[str, dict]:
+        return {
+            row["id"]: _artifact(row)
+            for marks, batch in _id_batches(ids)
+            for row in self._all(f"SELECT * FROM artifacts WHERE id IN ({marks})", batch)
+        }
 
     def artifacts(
         self,
@@ -947,6 +1121,80 @@ class Repository:
             (operation, key, digest, run_id, dumps(receipt)),
         )
 
+    # -- decisions -----------------------------------------------------------
+    def insert_claim(self, key, text, evidence):
+        self.conn.execute(
+            "INSERT INTO decisions(id,run_id,type,text,evidence_json,created_at)"
+            " VALUES (?,?,'claim_v1',?,?,?)",
+            (key, evidence["links"][0]["run_id"], text, dumps(evidence), now_iso()),
+        )
+        return self.claim(key)
+
+    @staticmethod
+    def _claim(row):
+        item = dict(row)
+        # The first run satisfies the legacy FK. Only links define attribution.
+        item.pop("run_id")
+        item.pop("branch_id")
+        item.update(loads(item.pop("evidence_json")))
+        return item
+
+    def claim(self, key):
+        row = self._one("SELECT * FROM decisions WHERE id=? AND type='claim_v1'", (key,))
+        if not row:
+            raise NotFoundError("找不到陈述版本")
+        return self._claim(row)
+
+    def claims(self):
+        rows = self._all("SELECT * FROM decisions WHERE type='claim_v1' ORDER BY rowid DESC")
+        return [self._claim(row) for row in rows]
+
+    def decision_references(self) -> set[str]:
+        """Keep reviewed choices and explicit links, including historical evidence."""
+        refs = {r["run_id"] for r in self._all(
+            "SELECT run_id FROM decisions WHERE type='task_choice_v1' AND review_status='accepted'"
+        ) if r["run_id"]}
+        refs.update(link["run_id"] for claim in self.claims() for link in claim["links"])
+        return refs
+
+    def insert_decision(self, run_id, branch_id, reason, evidence):
+        key = new_id()
+        self.conn.execute(
+            "INSERT INTO decisions(id,run_id,branch_id,type,text,evidence_json,created_at)"
+            " VALUES (?,?,?,'task_choice_v1',?,?,?)",
+            (key, run_id, branch_id, reason, dumps(evidence), now_iso()),
+        )
+        return self.decision(key)
+
+    @staticmethod
+    def _decision(row):
+        item = dict(row)
+        item.update(loads(item.pop("evidence_json")))
+        item["reason"] = item.pop("text")
+        return item
+
+    def decision(self, key):
+        row = self._one("SELECT * FROM decisions WHERE id=? AND type='task_choice_v1'", (key,))
+        if not row:
+            raise NotFoundError("找不到任务决策")
+        return self._decision(row)
+
+    def decisions_for(self, task_id):
+        rows = self._all(
+            "SELECT * FROM decisions WHERE type='task_choice_v1' AND instr(evidence_json,?)>0"
+            " ORDER BY rowid DESC",
+            (task_id,),
+        )
+        return [item for row in rows if (item := self._decision(row))["task_id"] == task_id]
+
+    def review_decision(self, key, status, reviewer):
+        self.conn.execute(
+            "UPDATE decisions SET review_status=?,reviewer=?,reviewed_at=?"
+            " WHERE id=? AND review_status='exploratory'",
+            (status, reviewer, now_iso(), key),
+        )
+        return self.decision(key)
+
     # -- checkpoints ---------------------------------------------------------
     def insert_checkpoint(self, checkpoint: dict[str, Any]) -> str:
         self.conn.execute(
@@ -979,6 +1227,29 @@ class Repository:
         if row is None:
             raise NotFoundError("检查点不存在", details={"checkpoint_id": checkpoint_id})
         return _checkpoint(row, include_context=include_context)
+
+    def has_structured_task(self, session_key, title):
+        return self._one(
+            "SELECT 1 FROM checkpoints WHERE session_key=? AND instr(task_json,?)>0"
+            " AND instr(task_json,?)>0 LIMIT 1", (session_key, '"task_id"', dumps(title))
+        ) is not None
+
+    def task_history(
+        self, session_key=None, *, module_id=None, branch_id=None, identifier=None,
+        include_context=False,
+    ):
+        """Preserve schema 4. Filter on scope first and verify identity on decoded records."""
+        scope = {"session_key":session_key, "module_id":module_id, "branch_id":branch_id}
+        args = [value for value in scope.values() if value is not None]
+        clauses = [f"{key}=?" for key, value in scope.items() if value is not None]
+        if identifier:
+            clauses.append("instr(task_json,?)>0")
+            args.append(identifier)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        for row in self.conn.execute(
+            f"SELECT * FROM checkpoints{where} ORDER BY rowid DESC", args
+        ):
+            yield _checkpoint(row, include_context=include_context)
 
     def checkpoint_usage(self, session_key, module_id=None, branch_id=None):
         sql = """SELECT task_json FROM checkpoints WHERE session_key=?
@@ -1069,6 +1340,12 @@ class Repository:
         return [_plan(r) for r in rows]
 
     # -- plan tokens ---------------------------------------------------------
+    def has_live_token(self, plan_id, now):
+        return self._one(
+            "SELECT 1 FROM plan_tokens WHERE plan_id=? AND consumed_at IS NULL"
+            " AND julianday(expires_at)>julianday(?) LIMIT 1", (plan_id, now)
+        ) is not None
+
     def insert_token(self, token: dict[str, Any]) -> None:
         self.conn.execute(
             "INSERT INTO plan_tokens(token, plan_id, scope, revision, digest, created_at,"

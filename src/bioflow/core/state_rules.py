@@ -98,11 +98,72 @@ def branch_accept_blockers(runs: list[dict]) -> list[dict]:
     return blockers
 
 
+def _search_blockers(run: dict) -> list[str]:
+    search = []
+    if run["execution_status"] != "succeeded":
+        search.append("execution_not_succeeded")
+    if run["validity"] != "valid":
+        search.append("validity_" + run["validity"])
+    if run["review_status"] == "rejected":
+        search.append("review_rejected")
+    exit_code = run.get("evidence", {}).get("exit_code")
+    if exit_code not in (None, 0):
+        search.append("nonzero_exit_code")
+    return search
+
+
 def is_usable(run: dict) -> bool:
-    """Usable in the default context: succeeded + valid + not rejected."""
-    return (
-        run["execution_status"] == ExecutionStatus.SUCCEEDED.value
-        and run["validity"] == Validity.VALID.value
-        and run["review_status"] != "rejected"
-        and run["evidence"].get("exit_code") in (None, 0)
-    )
+    """Legacy default-context filter. Does not certify files or formal evidence."""
+    return not _search_blockers(run)
+
+
+def run_eligibility(
+    run: dict,
+    *,
+    scope: str = "index",
+    has_output: bool = False,
+    issues: tuple[str, ...] = (),
+    evidence_issues: tuple[str, ...] = (),
+) -> dict:
+    """Project historical facts into use-specific decisions without changing a run."""
+    if scope not in {"index", "direct", "dependencies"}:
+        raise ValueError("unknown eligibility scope")
+    search = _search_blockers(run)
+    exit_code = run.get("evidence", {}).get("exit_code")
+    reuse = search.copy()
+    if run["validation_status"] == "failed":
+        reuse.append("validation_failed")
+    elif run["validation_status"] not in ("unverified", "passed"):
+        reuse.append("validation_unknown")
+    if run["review_status"] not in ("exploratory", "accepted", "rejected"):
+        reuse.append("review_unknown")
+    if exit_code is None:
+        reuse.append("missing_exit_code")
+    if not run.get("input_complete"):
+        reuse.append("inputs_unknown")
+    if scope == "index":
+        reuse.append("files_unchecked")
+    elif scope == "direct":
+        reuse.append("dependencies_unchecked")
+    reuse.extend(issues)
+
+    formal = reuse.copy()
+    if run["validation_status"] not in ("failed", "passed"):
+        formal.append("validation_unverified")
+    if run["review_status"] not in ("accepted", "rejected"):
+        formal.append("review_" + run["review_status"])
+    if not has_output and scope != "index":
+        formal.append("missing_output")
+    formal.extend(evidence_issues)
+    return {
+        "scope": scope,
+        "exploratory": run["review_status"] == "exploratory",
+        "searchable": not search,
+        "reusable": not reuse,
+        "formal_evidence": not formal,
+        "reasons": {
+            "searchable": search,
+            "reusable": list(dict.fromkeys(reuse)),
+            "formal_evidence": list(dict.fromkeys(formal)),
+        },
+    }

@@ -8,30 +8,32 @@ from bioflow.storage import repositories
 from tests.conftest import make_node, make_run
 
 
-def test_status_counts_versions_empty_nodes_and_multiple_tips(session, qc_chain, monkeypatch):
+def test_status_counts_versions_empty_nodes_and_multiple_tips(session, live_chain, monkeypatch):
     repo = session.repo
     first, second = repo.modules()
     make_node(session, first["relpath"], "empty")
-    failed = make_run(session, qc_chain["node_qc"], status="failed")
-    branches.create_branch(session, name="mixed", tips=[qc_chain["qc"], failed])
-    branches.create_branch(session, name="valid", tips=[qc_chain["qc"], qc_chain["deg"]])
+    failed = make_run(session, live_chain["node_qc"], status="failed")
+    branches.create_branch(session, name="mixed", tips=[live_chain["qc"], failed])
+    branches.create_branch(session, name="valid", tips=[live_chain["qc"], live_chain["deg"]])
     plan = plans.prepare_plan(
         session,
         kind="invalidate",
-        request={"run_id": qc_chain["deg"]},
-        plan=nodes.preview_invalidation(session, qc_chain["deg"], "synthetic"),
+        request={"run_id": live_chain["deg"]},
+        plan=nodes.preview_invalidation(session, live_chain["deg"], "synthetic"),
     )
     revision = session.revision
     artifacts = repo.artifacts()
+    assert [b["usable"] for b in project.project_status(session)["branches"]] == [False, True]
+    output = next(a for a in artifacts if a["producing_run_id"] == live_chain["qc"])
     with session.write() as tx:
-        repo.update_artifact(artifacts[0]["id"], storage_status="missing")
+        repo.update_artifact(output["id"], storage_status="missing")
         session.event(tx, "synthetic_missing_artifact")
     expected = project.project_status(session)
     assert expected["modules"] == [
         {**first, "nodes": 2, "runs": 2, "valid_runs": 1, "invalidated_runs": 0},
         {**second, "nodes": 4, "runs": 4, "valid_runs": 4, "invalidated_runs": 0},
     ]
-    assert [b["usable"] for b in expected["branches"]] == [False, True]
+    assert [b["usable"] for b in expected["branches"]] == [False, False]
     assert all(b["tips"] == repo.tips(b["id"]) for b in expected["branches"])
     warnings = {w["code"]: w for w in expected["warnings"]}
     assert warnings["pending_plans"]["plan_ids"] == [plan["id"]]
@@ -44,9 +46,10 @@ def test_status_counts_versions_empty_nodes_and_multiple_tips(session, qc_chain,
     assert scoped["counts"] == {**expected["counts"], "modules": 1}
 
     def no_payload(*args):
-        raise AssertionError("status should not decode stored JSON payloads")
+        raise AssertionError("status should not load full run records")
 
-    monkeypatch.setattr(repositories, "loads", no_payload)
+    monkeypatch.setattr(repositories.Repository, "runs", no_payload)
+    monkeypatch.setattr(repositories.Repository, "run", no_payload)
     assert project.project_status(session) == expected
     assert session.revision == revision + 1
 
@@ -117,3 +120,13 @@ def test_status_after_invalidation(session, qc_chain):
     warnings = {w["code"]: w for w in status["warnings"]}
     assert "pending_plans" not in warnings
     assert warnings["formal_documents_may_be_stale"]["since_revision"] == session.revision
+
+
+def test_no_branch_status_does_not_decode_payloads(session, qc_chain, monkeypatch):
+    expected = project.project_status(session)
+
+    def no_payload(*args):
+        raise AssertionError("no branch eligibility to evaluate")
+
+    monkeypatch.setattr(repositories, "loads", no_payload)
+    assert project.project_status(session) == expected

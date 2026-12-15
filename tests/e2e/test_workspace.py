@@ -1,4 +1,6 @@
+from bioflow.core.models import CheckpointSpec
 from bioflow.mcp import tools
+from bioflow.services import branches, checkpoints
 from tests.conftest import write_file
 
 
@@ -6,9 +8,8 @@ def test_workspace_branch_context_and_documents(project_root, session, qc_chain,
     write_file(project_root, "agent.md", "本项目规则")
     write_file(project_root, "Project_Progress.txt", "进度" * 800)
     write_file(project_root, "Database/Project_Parameters_example.txt", "example only")
-    first = tools.create_branch(project_root, "candidate", [qc_chain["cluster"]])
-    assert first["ok"], first
-    bid = first["data"]["branch"]["id"]
+    first = branches.create_branch(session, name="candidate", tips=[qc_chain["cluster"]])
+    bid = first["branch"]["id"]
     assert not tools.create_branch(project_root, "candidate", [qc_chain["cluster"]])["ok"]
     monkeypatch.setattr(tools, "WRITES_ENABLED", False)
     assert tools.create_branch(project_root, "denied", [qc_chain["cluster"]])["error"]["code"] == "writes_disabled"
@@ -40,11 +41,11 @@ def test_workspace_rejects_unsafe_documents(project_root, session):
 def test_resume_same_key_with_branch_scope(project_root, session, qc_chain):
     mid = session.repo.module_by_name("2.细胞聚类")["id"]
     for name in ("harmony", "cluster"):
-        bid = tools.create_branch(project_root, name, [qc_chain[name]])["data"]["branch"]["id"]
-        assert tools.save_checkpoint(project_root, {
+        bid = branches.create_branch(session, name=name, tips=[qc_chain[name]])["branch"]["id"]
+        checkpoints.save_checkpoint(session, CheckpointSpec.model_validate({
             "session_key": "shared", "module_id": mid, "branch_id": bid, "task": name,
             "run_ids": [qc_chain[name]],
-        })["ok"]
+        }))
     assert tools.resume_session(project_root, "shared")["data"]["task"] == "cluster"
     first = session.repo.branch_by_name("harmony")["id"]
     saved = tools.resume_session(project_root, "shared", module_id=mid, branch_id=first)["data"]
@@ -87,7 +88,7 @@ def test_branch_continuation_skips_documents_and_context(project_root, session, 
 
     monkeypatch.setattr(workspace, "BRANCH_PAGE", 1)
     for name in ("a", "b", "c"):
-        assert tools.create_branch(project_root, name, [qc_chain["cluster"]])["ok"]
+        branches.create_branch(session, name=name, tips=[qc_chain["cluster"]])
     first = tools.open_project(project_root)["data"]
     assert first["branches"][0]["name"] == "a"
 

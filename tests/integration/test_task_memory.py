@@ -19,7 +19,7 @@ def memory(session, **kw):
     return tools.resume_session(session.root, "daily", detail="memory", **kw)["data"]
 
 
-def test_memory_reuses_only_prior_completed_for_same_task(session, qc_chain, cli_env):
+def test_memory_reuses_only_prior_completed_for_same_task(session, live_chain, cli_env):
     save(session, task="unrelated", completed_steps=["secret"])
     save(session, completed_steps=["done", "old"], next_steps=["obsolete"], open_errors=["fixed"])
     save(session, session_key="other", completed_steps=["private"])
@@ -28,7 +28,7 @@ def test_memory_reuses_only_prior_completed_for_same_task(session, qc_chain, cli
         completed_steps=[" done ", "done"],
         next_steps=["later", "later"],
         open_errors=["current"],
-        run_ids=[qc_chain["qc"]] * 2,
+        run_ids=[live_chain["qc"]] * 2,
         evidence={"irrelevant": "x" * 10000},
     )
     result = memory(session)

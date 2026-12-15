@@ -14,14 +14,14 @@ def _archived(session: Session) -> tuple[str, dict]:
     node_qc = make_node(session, "1.数据质控", "QC")
     qc = make_run(session, node_qc, outputs=["1.数据质控/4.Result/qc.rds"])
     node_a = make_node(session, "2.细胞聚类", "A")
-    a = make_run(session, node_a, inputs=[qc], outputs=["2.细胞聚类/4.Result/a.rds"])
+    a = make_run(session, node_a, inputs=[qc], outputs=["2.细胞聚类/4.Result/a.tsv"])
     branches_service.create_branch(session, name="a", tips=[a])
     branches_service.create_branch(session, name="keep", tips=[qc])
     prepared = cleanup_service.prepare_archive(session, branch_names=["a"])
     plans_service.apply_plan(
         session, prepared["plan"]["id"], digest=prepared["plan"]["digest"]
     )
-    item = next(i for i in prepared["items"] if i["relpath"] == "2.细胞聚类/4.Result/a.rds")
+    item = next(i for i in prepared["items"] if i["relpath"] == "2.细胞聚类/4.Result/a.tsv")
     return prepared["plan"]["id"], item
 
 

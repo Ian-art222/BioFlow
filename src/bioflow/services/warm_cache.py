@@ -25,7 +25,7 @@ def _generation(session):
 def read(session, name, *, verify_only=False):
     """A miss always falls through to the live repository, including during writes."""
     conn = session.db.connection
-    if conn.in_transaction:
+    if conn.in_transaction or not review_cache.enabled():
         return None
     generation = review_cache.generation(session, name)
     if generation is None:
@@ -72,7 +72,7 @@ def _nodes(repo, ids=None):
 def _patch(session, name):
     """Only replay small, fully understood edits against a verified earlier entry."""
     conn = session.db.connection
-    if conn.in_transaction or name not in _PATCHES:
+    if not review_cache.enabled() or conn.in_transaction or name not in _PATCHES:
         return None
     events = conn.execute(
         "SELECT id,revision,action,target_id FROM events ORDER BY rowid DESC LIMIT ?",
@@ -244,6 +244,8 @@ def _build(session, needed, patched, incremental):
 
 
 def warm(session, *, clear=False, incremental=False):
+    if not review_cache.enabled() and incremental:
+        raise UsageError("查询缓存已禁用，请启用后再执行增量刷新")
     if clear and incremental:
         raise UsageError("--clear 和 --incremental 不能同时使用")
     generation = _generation(session)

@@ -90,19 +90,19 @@ def test_protected_kind_rules(session: Session) -> None:
     assert artifact["ownership"] == "external"
 
 
-def test_valid_only_filters_rejected_runs(session: Session, qc_chain: dict) -> None:
+def test_valid_only_filters_rejected_runs(session: Session, live_chain: dict) -> None:
     from bioflow.services import plans as plans_service
 
     entries = artifacts_service.artifact_entries(
-        session, run_id=qc_chain["deg"], valid_only=True
+        session, run_id=live_chain["deg"], valid_only=True
     )
     assert entries
-    preview = nodes_service.preview_invalidation(session, qc_chain["qc"], "错误")
+    preview = nodes_service.preview_invalidation(session, live_chain["qc"], "错误")
     plan = plans_service.prepare_plan(
-        session, kind="invalidate", request={"run_id": qc_chain["qc"]}, plan=preview
+        session, kind="invalidate", request={"run_id": live_chain["qc"]}, plan=preview
     )
     plans_service.apply_plan(session, plan["id"], digest=plan["digest"])
-    assert artifacts_service.artifact_entries(session, run_id=qc_chain["deg"], valid_only=True) == []
+    assert artifacts_service.artifact_entries(session, run_id=live_chain["deg"], valid_only=True) == []
 
 
 def test_artifact_entries_by_branch(session: Session, qc_chain: dict) -> None:

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
 from ..core.errors import ConflictError, NotFoundError, SafetyError, UsageError
-from ..core.fingerprints import fingerprint_matches
 from ..core.graph import DependencyGraph
 from ..core.ids import json_digest, new_id, now_iso
 from ..core.models import (
@@ -25,8 +25,10 @@ from ..core.state_rules import ensure_execution_transition, ensure_exit_code_con
 from ..runtime import Session
 from ..storage.database import WriteTx
 from ..storage.repositories import Repository
-from .artifacts import record_artifact
+from .artifacts import artifact_availability, record_artifact
+from .eligibility import assess_runs, script_issue
 from .modules import resolve_module
+from .reachability import closure
 
 
 # --------------------------------------------------------------------------- #
@@ -159,6 +161,13 @@ def _resolve_input(
             )
         if artifact["id"] not in {a["id"] for a in artifacts}:
             artifacts.append(artifact)
+    if ref.relpath and artifacts:
+        norm = normalize_relpath(ref.relpath)
+        if not any(
+            item["relpath"] == norm and (not ref.artifact_id or item["id"] == ref.artifact_id)
+            for item in artifacts
+        ):
+            raise ConflictError("输入路径与指定的运行或成果不一致")
     if ref.relpath and not artifacts:
         norm = normalize_relpath(ref.relpath)
         candidates = [a for a in repo.artifacts(relpath=norm) if a["storage_status"] == "present"]
@@ -264,7 +273,14 @@ def _register_run(session: Session, tx: WriteTx, node_id: str, spec: RunSpec) ->
 
     run_id = new_id()
     version = repo.max_version(node_id) + 1
-    graph = DependencyGraph(repo.dependency_edges())
+    # A fresh sink has no outgoing paths. All incoming edges are resolved in
+    # this same write transaction, so no existing edge can close a cycle.
+    if repo.find_run(run_id) or version <= 0:
+        raise ConflictError("新运行 ID 已存在或版本序列异常")
+    graph = (
+        DependencyGraph(repo.dependency_edges())
+        if os.getenv("BIOFLOW_GRAPH_FAST") == "0" else None
+    )
 
     warnings: list[str] = []
     notes: list[str] = []
@@ -274,6 +290,8 @@ def _register_run(session: Session, tx: WriteTx, node_id: str, spec: RunSpec) ->
     input_complete = bool(spec.input_complete)
 
     for ref in spec.inputs:
+        if not ref.required:
+            raise UsageError("当前版本无法持久化可选输入 required=false，请只登记必需依赖")
         resolved = _resolve_input(session, repo, ref)
         warnings.extend(resolved["warnings"])
         notes.extend(resolved["notes"])
@@ -288,14 +306,14 @@ def _register_run(session: Session, tx: WriteTx, node_id: str, spec: RunSpec) ->
             continue
         if parent_id:
             parent_run = repo.run(parent_id)
-            try:
+            if (
+                parent_id == run_id
+                or parent_run["version"] <= 0
+                or (parent_run["node_id"] == node_id and parent_run["version"] >= version)
+            ):
+                raise ConflictError("输入运行版本无效或指向自身")
+            if graph is not None:
                 graph.add_edge(parent_id, run_id)
-            except ConflictError as exc:
-                raise ConflictError(
-                    "登记该运行会产生循环依赖",
-                    details={"node_id": node_id, "input": ref.model_dump()},
-                    recovery_hint="请确认输入版本来自真正更早的运行",
-                ) from exc
             if parent_run["validity"] == Validity.INVALIDATED.value:
                 warnings.append(
                     f"上游运行 {parent_id[:8]} 已失效，本运行将无法自动成为有效结果"
@@ -311,9 +329,11 @@ def _register_run(session: Session, tx: WriteTx, node_id: str, spec: RunSpec) ->
                 input_complete = False
 
     script_ref = spec.script.path if spec.script else None
+    if spec.script and not script_ref:
+        raise UsageError("脚本路径不能为空")
     if script_ref:
         try:
-            normalize_relpath(script_ref)
+            script_ref = normalize_relpath(script_ref)
         except Exception as exc:  # noqa: BLE001 - converted to user-facing error
             raise UsageError("脚本路径必须是项目内相对路径", details={"script": script_ref}) from exc
 
@@ -357,15 +377,24 @@ def _register_run(session: Session, tx: WriteTx, node_id: str, spec: RunSpec) ->
         )
         repo.add_ref(run_id, external["id"], "input")
     if script_ref:
-        script_artifact = record_artifact(
-            repo,
-            root=session.root,
-            bundle=session.bundle,
-            relpath=script_ref,
-            kind="script",
-            ownership="shared",
-            producing_run_id=None,
-        )
+        if spec.script.artifact_id is not None:
+            script_artifact = repo.artifact(spec.script.artifact_id)
+            if (
+                script_artifact["kind"] != "script"
+                or script_artifact["relpath"] != script_ref
+                or artifact_availability(session.root, script_artifact)[1] is not None
+            ):
+                raise ConflictError("脚本 ID 与路径、类型或当前文件身份不一致")
+        else:
+            script_artifact = record_artifact(
+                repo,
+                root=session.root,
+                bundle=session.bundle,
+                relpath=script_ref,
+                kind="script",
+                ownership="shared",
+                producing_run_id=None,
+            )
         repo.add_ref(run_id, script_artifact["id"], "script")
     session.event(
         tx,
@@ -429,6 +458,13 @@ def _finish_run(session: Session, tx: WriteTx, run_id: str, spec: FinishSpec) ->
             warnings.append(f"输出文件缺失: {artifact['relpath']}")
 
     validity, reasons = _compute_validity(repo, session, run, outputs, spec)
+    if run["script_ref"]:
+        scripts = [a for a in repo.refs_of_run(run_id) if a["ref_role"] == "script"]
+        availability = {a["id"]: artifact_availability(session.root, a) for a in scripts}
+        problem = script_issue(run, scripts, availability)
+        if problem:
+            evidence["script_version_unproven"] = problem
+            warnings.append(f"脚本版本证据不足（{problem}），无法确认实际执行版本，须复核")
 
     params = run["params"]
     if actual_params is not None and actual_params != run["params"]:
@@ -518,7 +554,7 @@ def _compute_validity(
         path = session.root / artifact["relpath"]
         if not path.exists():
             reasons.append(f"输入文件缺失: {artifact['relpath']}")
-        elif artifact["fingerprint"] and not fingerprint_matches(artifact["fingerprint"], path):
+        elif artifact_availability(session.root, artifact)[1] is not None:
             reasons.append(f"输入文件指纹已变化: {artifact['relpath']}")
     for artifact in outputs:
         if artifact["storage_status"] != "present":
@@ -555,6 +591,7 @@ def inspect_run(session: Session, run_id: str) -> dict[str, Any]:
         "parents": parents,
         "children": children,
         "artifacts": artifacts,
+        "eligibility": assess_runs(session, {run_id}, known_refs={run_id: artifacts})[run_id],
         "branches": branches,
         "external_jobs": repo.external_jobs(run_id=run_id),
         "events": events,
@@ -632,7 +669,10 @@ def graph_view(
         else:
             node_rows = repo.graph_nodes(module_id=module_id)
         selected = {row["run_id"] for row in node_rows}
-        edges = [(p, c) for p, c in repo.dependency_edges() if p in selected and c in selected]
+        if branch_id or module_id:
+            edges = sorted((p, c) for p, c in repo.adjacent_edges(selected, upstream=True) if p in selected)
+        else:
+            edges = repo.dependency_edges()
 
     selected_edges = [{"parent": p, "child": c} for p, c in edges]
     in_degree = Counter(c for _, c in edges)
@@ -723,12 +763,10 @@ def preview_invalidation(session: Session, run_id: str, reason: str) -> dict[str
             "该运行已经失效",
             details={"run_id": run_id, "reason": root_run["invalidation_reason"]},
         )
-    graph = DependencyGraph(repo.dependency_edges())
-    affected = {run_id} | graph.descendants(run_id)
-    runs = repo.runs(ids=sorted(affected))
-    artifacts: list[dict[str, Any]] = []
-    for run in runs:
-        artifacts.extend(repo.refs_of_run(run["id"]))
+    affected = closure(repo, {run_id}, upstream=False)
+    runs = repo.graph_nodes(ids=affected, include_completeness=True)
+    refs = repo.refs_for_runs(affected)
+    artifacts = [a for r in runs for a in refs.get(r["run_id"], ())]
     seen: dict[str, dict[str, Any]] = {}
     for artifact in artifacts:
         seen.setdefault(artifact["id"], artifact)
@@ -739,18 +777,18 @@ def preview_invalidation(session: Session, run_id: str, reason: str) -> dict[str
         warnings.append(
             f"{len(unknown_deps)} 个受影响运行的依赖登记不完整，实际影响范围可能更大"
         )
-    node_names = {n["id"]: n["logical_name"] for n in repo.nodes()}
+    root_row = next(row for row in runs if row["run_id"] == run_id)
     return {
         "root_run": {
             "id": root_run["id"],
-            "node": node_names.get(root_run["node_id"]),
+            "node": root_row["node"],
             "version": root_run["version"],
         },
         "reason": reason,
         "affected_runs": [
             {
-                "id": r["id"],
-                "node": node_names.get(r["node_id"]),
+                "id": r["run_id"],
+                "node": r["node"],
                 "version": r["version"],
                 "validity": r["validity"],
                 "review_status": r["review_status"],
@@ -789,8 +827,7 @@ def apply_invalidation(
     payload = plan["plan"]
     root_id = payload["root_run"]["id"]
     reason = payload["reason"]
-    graph = DependencyGraph(repo.dependency_edges())
-    affected = [root_id, *sorted(graph.descendants(root_id))]
+    affected = [root_id, *sorted(closure(repo, {root_id}, upstream=False) - {root_id})]
     updated = []
     for rid in affected:
         run = repo.find_run(rid)

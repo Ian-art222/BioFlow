@@ -11,13 +11,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core import comparison
 from ..core.errors import ConflictError, SafetyError, UsageError
-from ..core.graph import DependencyGraph
 from ..core.ids import now_iso
 from ..core.models import BranchStatus
-from ..core.state_rules import branch_accept_blockers
 from ..runtime import Session
 from ..storage.repositories import Repository
+from .eligibility import assess_runs
+from .reachability import closure as run_closure
 
 
 def create_branch(
@@ -63,22 +64,57 @@ def create_branch(
 def branch_closure(session: Session, branch_id: str) -> set[str]:
     repo = session.repo
     tips = repo.tips(branch_id)
-    graph = DependencyGraph(repo.dependency_edges())
-    return graph.closure(tips)
+    return run_closure(repo, set(tips), upstream=True)
+
+
+def resolve_branch(session: Session, ref: str) -> dict[str, Any]:
+    repo = session.repo
+    return repo.branch_by_name(ref) or repo.branch(ref)
+
+
+def live_blockers(session, branch, ids, checks=None):
+    checks = assess_runs(session, ids) if checks is None else checks
+    blocked = []
+    if not ids or branch["status"] in {"rejected", "pruned"}:
+        blocked.append({"run_id": None, "reasons": ["branch_unavailable"]})
+    for rid in sorted(ids):
+        state = checks.get(rid)
+        if not state or not state["reusable"]:
+            blocked.append({"run_id": rid, "reasons": state["reasons"]["reusable"] if state else ["unknown"]})
+    return blocked
+
+
+def list_branches(session: Session) -> list[dict[str, Any]]:
+    repo = session.repo
+    states = repo.branch_tip_states()
+    result = []
+    for branch in repo.branches():
+        bid = branch["id"]
+        tips = [dict(row, id=row["run_id"]) for row in states.get(bid, [])]
+        scope = run_closure(repo, {row["id"] for row in tips}, upstream=True)
+        result.append({
+            "name": branch["name"], "status": branch["status"], "tips": len(tips),
+            "closure_size": len(scope), "usable": not live_blockers(session, branch, {r["id"] for r in tips}),
+            "id": bid,
+        })
+    return result
 
 
 def branch_detail(session: Session, ref: str) -> dict[str, Any]:
     repo = session.repo
-    branch = repo.branch_by_name(ref) or repo.branch(ref)
+    branch = resolve_branch(session, ref)
     tips = repo.tips(branch["id"])
-    closure = branch_closure(session, branch["id"])
+    closure = run_closure(repo, set(tips), upstream=True)
     runs = repo.runs(ids=sorted(closure))
-    node_names = {n["id"]: n["logical_name"] for n in repo.nodes()}
-    tip_runs = repo.runs(ids=tips) if tips else []
-    blockers = branch_accept_blockers(tip_runs)
-    artifacts: list[dict[str, Any]] = []
-    for run in runs:
-        artifacts.extend(repo.refs_of_run(run["id"]))
+    refs = repo.refs_for_runs(closure)
+    names = {r["node_id"]: r["node"] for r in repo.graph_nodes(ids=closure)}
+    return _detail(session, branch, set(tips), runs, refs, names)
+
+
+def _detail(session, branch, tips, runs, refs, node_names):
+    tip_runs = [r for r in runs if r["id"] in tips]
+    blockers = live_blockers(session, branch, {r["id"] for r in tip_runs})
+    artifacts = [a for r in runs for a in refs.get(r["id"], ())]
     return {
         "branch": branch,
         "tips": [
@@ -92,7 +128,7 @@ def branch_detail(session: Session, ref: str) -> dict[str, Any]:
             }
             for r in tip_runs
         ],
-        "closure_size": len(closure),
+        "closure_size": len(runs),
         "runs": [
             {
                 "id": r["id"],
@@ -117,15 +153,24 @@ def compare_branches(session: Session, refs: list[str]) -> dict[str, Any]:
     if len(refs) < 2:
         raise UsageError("至少需要两个分支进行比较")
     repo = session.repo
-    node_names = {n["id"]: n["logical_name"] for n in repo.nodes()}
+    selected = [resolve_branch(session, ref) for ref in refs]
+    tips = repo.branch_tips({b["id"] for b in selected})
+    scopes = {bid: run_closure(repo, set(ids), upstream=True) for bid, ids in tips.items()}
+    all_ids = set().union(*scopes.values())
+    runs = {r["id"]: r for r in repo.runs(ids=sorted(all_ids))}
+    node_names = {r["node_id"]: r["node"] for r in repo.graph_nodes(ids=all_ids)}
+    files = repo.refs_for_runs(all_ids)
+    parents = {rid: set() for rid in all_ids}
+    for parent, child in repo.adjacent_edges(all_ids, upstream=True):
+        parents[child].add(parent)
     entries = []
-    for ref in refs:
-        detail = branch_detail(session, ref)
-        branch = detail["branch"]
+    for branch in selected:
+        bid = branch["id"]
+        subset = [runs[rid] for rid in sorted(scopes[bid]) if rid in runs]
+        detail = _detail(session, branch, set(tips[bid]), subset, files, node_names)
         rows = []
-        for run_summary in detail["runs"]:
-            run = repo.run(run_summary["id"])
-            artifacts = repo.refs_of_run(run["id"])
+        for run in subset:
+            artifacts = files.get(run["id"], ())
             rows.append(
                 {
                     "run_id": run["id"],
@@ -133,9 +178,7 @@ def compare_branches(session: Session, refs: list[str]) -> dict[str, Any]:
                     "version": run["version"],
                     "method": run["method"],
                     "params": run["params"],
-                    "upstream_run_ids": sorted({
-                        ref["parent_run_id"] for ref in repo.dependencies_of(run["id"])
-                    }),
+                    "upstream_run_ids": sorted(parents[run["id"]]),
                     "inputs": [a["relpath"] for a in artifacts if a["ref_role"] == "input"],
                     "execution_status": run["execution_status"],
                     "validation_status": run["validation_status"],
@@ -158,7 +201,26 @@ def compare_branches(session: Session, refs: list[str]) -> dict[str, Any]:
                 "accept_blockers": detail["accept_blockers"],
             }
         )
+    comparisons = []
+    checks = assess_runs(session, {rid for group in tips.values() for rid in group})
+    for other in selected[1:]:
+        pair = (selected[0], other)
+        ids = [b["id"] for b in pair]
+        result = {"branches": ids, "comparable": False}
+        if any(len(tips[bid]) != 1 for bid in ids):
+            result["reasons"] = ["ambiguous_tips"]
+        elif any(b["status"] == "rejected" for b in pair):
+            result["reasons"] = ["branch_rejected"]
+        else:
+            keys = [next(iter(tips[bid])) for bid in ids]
+            result["runs"] = keys
+            if not all(checks.get(rid, {}).get("reusable") for rid in keys):
+                result["reasons"] = ["run_needs_review"]
+            else:
+                result.update(comparison.compare(*(runs[rid]["evidence"].get("comparison") for rid in keys)))
+        comparisons.append(result)
     return {
+        "comparisons": comparisons,
         "branches": entries,
         "shared_run_ids": sorted(set.intersection(*(
             {run["run_id"] for run in entry["runs"]} for entry in entries
@@ -171,13 +233,13 @@ def prepare_accept(session: Session, ref: str) -> dict[str, Any]:
     from .plans import prepare_plan
 
     revision = session.revision
-    branch = session.repo.branch_by_name(ref) or session.repo.branch(ref)
+    branch = resolve_branch(session, ref)
     detail = branch_detail(session, branch["name"])
     if detail["accept_blockers"]:
         raise ConflictError(
             "分支末端尚未满足接受条件",
             details={"branch": branch["name"], "blockers": detail["accept_blockers"]},
-            recovery_hint="末端运行必须 execution_status=succeeded 且 validity=valid",
+            recovery_hint="请核对末端与上游资格、文件及审阅状态",
         )
     if branch["status"] == BranchStatus.ACCEPTED.value:
         raise ConflictError("分支已被接受", details={"branch": branch["name"]})
@@ -199,7 +261,7 @@ def prepare_accept(session: Session, ref: str) -> dict[str, Any]:
 
 def accept_branch(session: Session, ref: str) -> dict[str, Any]:
     repo = session.repo
-    branch = repo.branch_by_name(ref) or repo.branch(ref)
+    branch = resolve_branch(session, ref)
     detail = branch_detail(session, branch["name"])
     if detail["accept_blockers"]:
         raise ConflictError(
@@ -217,8 +279,7 @@ def accept_branch(session: Session, ref: str) -> dict[str, Any]:
 def _apply_accept(repo: Repository, session: Session, tx, branch: dict[str, Any]) -> None:
     branch = repo.branch(branch["id"])
     tips = repo.tips(branch["id"])
-    tip_runs = repo.runs(ids=tips) if tips else []
-    blockers = branch_accept_blockers(tip_runs)
+    blockers = live_blockers(session, branch, set(tips))
     if blockers:
         raise ConflictError(
             "分支末端尚未满足接受条件",
@@ -234,6 +295,18 @@ def _apply_accept(repo: Repository, session: Session, tx, branch: dict[str, Any]
     )
 
 
+def partition_branches(repo: Repository, target_ids: set[str]):
+    """All other tips protect their entire upstream closure, including shared tips."""
+    all_branches = repo.branches()
+    keep_branches = [b for b in all_branches if b["id"] not in target_ids]
+    tips = repo.branch_tips({b["id"] for b in all_branches})
+    target_closure = run_closure(repo, {rid for bid in target_ids for rid in tips[bid]}, upstream=True)
+    keep_closure = run_closure(
+        repo, {rid for b in keep_branches for rid in tips[b["id"]]} | repo.decision_references(), upstream=True
+    )
+    return keep_branches, tips, target_closure, keep_closure
+
+
 def preview_prune(
     session: Session,
     refs: list[str],
@@ -243,7 +316,7 @@ def preview_prune(
     if not refs:
         raise UsageError("请至少指定一个待剪枝分支")
     repo = session.repo
-    targets = [repo.branch_by_name(r) or repo.branch(r) for r in refs]
+    targets = [resolve_branch(session, r) for r in refs]
     target_ids = {b["id"] for b in targets}
     accepted = [b for b in targets if b["status"] == BranchStatus.ACCEPTED.value]
     if accepted:
@@ -252,72 +325,54 @@ def preview_prune(
             details={"branches": [b["name"] for b in accepted]},
             recovery_hint="如确需放弃，请由用户先显式改变该分支状态",
         )
-    requested_keep = [repo.branch_by_name(ref) or repo.branch(ref) for ref in keep or []]
-    all_branches = repo.branches()
+    requested_keep = [resolve_branch(session, ref) for ref in keep or []]
     overlap = [b for b in requested_keep if b["id"] in target_ids]
     if overlap:
         raise UsageError(
             "同一分支不能既剪枝又保留",
             details={"branches": [b["name"] for b in overlap]},
         )
-    keep_branches = [b for b in all_branches if b["id"] not in target_ids]
-    graph = DependencyGraph(repo.dependency_edges())
-    target_closure: set[str] = set()
-    keep_closure: set[str] = set()
-    for branch in targets:
-        target_closure |= graph.closure(repo.tips(branch["id"]))
-    for branch in keep_branches:
-        keep_closure |= graph.closure(repo.tips(branch["id"]))
+    keep_branches, tips, target_closure, keep_closure = partition_branches(repo, target_ids)
     shared = target_closure & keep_closure
     exclusive = target_closure - keep_closure
-
-    node_names = {n["id"]: n["logical_name"] for n in repo.nodes()}
-    node_module = {n["id"]: n["module_id"] for n in repo.nodes()}
+    orphan_dependents = run_closure(repo, exclusive, upstream=False) - target_closure
+    runs = {r["run_id"]: r for r in repo.graph_nodes(ids=target_closure | orphan_dependents)}
     conflicts: list[dict[str, Any]] = []
 
     # a target tip that is required by a kept branch would break that branch
     for branch in targets:
-        for tip in repo.tips(branch["id"]):
+        for tip in tips[branch["id"]]:
             if tip in keep_closure and tip not in (target_closure - keep_closure):
                 conflicts.append(
                     {
                         "type": "kept_branch_depends_on_target_tip",
                         "branch": branch["name"],
                         "run_id": tip,
-                        "message": "保留分支依赖该分支末端，剪枝会使保留分支失去必要上游",
+                        "message": "保留分支、采纳决策或陈述证据依赖该末端，禁止剪枝",
                     }
                 )
 
     # dependents outside the target closure that rely on exclusive runs
-    orphan_dependents = set()
-    for run_id in exclusive:
-        for child in graph.descendants(run_id):
-            if child not in target_closure:
-                orphan_dependents.add(child)
     for run_id in sorted(orphan_dependents):
-        run = repo.find_run(run_id)
+        run = runs.get(run_id)
         if run is None:
             continue
         conflicts.append(
             {
                 "type": "unowned_dependent",
                 "run_id": run_id,
-                "node": node_names.get(run["node_id"]),
-                "module_id": node_module.get(run["node_id"]),
+                "node": run["node"],
+                "module_id": run["module_id"],
                 "message": "该运行不在待剪枝分支闭包中却依赖待废弃节点，需要用户决定处理范围",
             }
         )
 
-    exclusive_artifacts: dict[str, dict[str, Any]] = {}
-    for run_id in exclusive:
-        for artifact in repo.refs_of_run(run_id):
-            if artifact["ref_role"] != "output":
-                continue
-            if repo.artifact_reference_count(artifact["id"]) > 0 and _referenced_outside(
-                repo, artifact["id"], exclusive
-            ):
-                continue
-            exclusive_artifacts.setdefault(artifact["id"], artifact)
+    outputs = {
+        a["id"]: a for group in repo.refs_for_runs(exclusive).values()
+        for a in group if a["ref_role"] == "output"
+    }
+    outside = repo.externally_referenced(set(outputs), exclusive)
+    exclusive_artifacts = {key: a for key, a in outputs.items() if key not in outside}
 
     return {
         "targets": [
@@ -329,17 +384,17 @@ def preview_prune(
         "runs_to_reject": [
             {
                 "id": rid,
-                "node": node_names.get(repo.run(rid)["node_id"]),
-                "version": repo.run(rid)["version"],
-                "validity": repo.run(rid)["validity"],
-                "review_status": repo.run(rid)["review_status"],
+                "node": runs[rid]["node"],
+                "version": runs[rid]["version"],
+                "validity": runs[rid]["validity"],
+                "review_status": runs[rid]["review_status"],
             }
             for rid in sorted(exclusive)
         ],
         "shared_runs_preserved": [
             {
                 "id": rid,
-                "node": node_names.get(repo.run(rid)["node_id"]),
+                "node": runs[rid]["node"],
             }
             for rid in sorted(shared)
         ],
@@ -361,13 +416,6 @@ def preview_prune(
         if conflicts
         else [],
     }
-
-
-def _referenced_outside(repo: Repository, artifact_id: str, exclusive: set[str]) -> bool:
-    for ref in repo.refs_for_artifact(artifact_id):
-        if ref["run_id"] not in exclusive:
-            return True
-    return False
 
 
 def prepare_prune(

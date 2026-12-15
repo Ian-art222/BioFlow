@@ -295,3 +295,19 @@ def search(session: Session, query: str, *, limit: int = 20) -> list[dict[str, A
         ).fetchall()
         results = [dict(row) for row in rows]
     return results
+
+
+def run_hits(session: Session, text: str, limit: int) -> tuple[set[str], str | None]:
+    """Never let a known stale or unreadable index contribute a ranking bonus."""
+    conn = session.db.connection
+    try:
+        if not _fts_exists(conn):
+            return set(), "missing"
+        meta = conn.execute("SELECT value FROM context_index_meta WHERE key='revision'").fetchone()
+        if meta and str(meta[0]) != str(session.revision):
+            return set(), "stale"
+        hits = {row["source_id"] for row in search(session, text, limit=limit)
+                if row["source_type"] == "run"}
+    except sqlite3.Error:
+        return set(), "unavailable"
+    return hits, None if hits else "no_hits"

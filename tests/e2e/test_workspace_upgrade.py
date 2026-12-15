@@ -192,3 +192,27 @@ def test_explicit_rollback_and_tamper_check(workspace):
     assert (workspace / PROGRAM).read_bytes() == original
     assert (workspace / "AGENTS.md").read_text() == "keep"
     assert path.read_bytes() == scaffold._assets()[PROGRAM]
+
+
+def test_portable_includes_web_and_matches_code(tmp_path):
+    from pathlib import Path
+
+    import bioflow
+
+    root = tmp_path / "portable"
+    scaffold.init_workspace(root)
+    package = Path(bioflow.__file__).parent
+    target = root / "BioFlow/bioflow"
+    for path in package.rglob("*"):
+        if path.is_file() and path.suffix in {".py", ".sql", ".css", ".js", ".html"}:
+            assert (target / path.relative_to(package)).read_bytes() == path.read_bytes()
+    assert command(root, "workspace", "upgrade", "--dry-run")["up_to_date"]
+
+
+def test_release_candidate_ordering():
+    from bioflow.services.upgrades import _version
+
+    assert _version("1.0.7") < _version("4.0.0rc1") < _version("4.0.0rc2") < _version("4.0.0rc3") < _version("4.0.0")
+    for value in ("4.0.0rc", "4.0.0dev", "4.0.0rc-1", "4.0.0rc1.x"):
+        with pytest.raises(ConflictError):
+            _version(value)

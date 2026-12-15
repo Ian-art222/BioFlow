@@ -1,7 +1,11 @@
 import json
 
+import pytest
+
+from bioflow.core.errors import BioFlowError
+from bioflow.core.models import CheckpointSpec
 from bioflow.mcp import tools
-from bioflow.services import context_delta
+from bioflow.services import checkpoints, context_delta
 from tests.integration.test_task_memory import memory, save
 
 
@@ -15,15 +19,15 @@ def test_memory_checkpoint_scope_and_delta(session, qc_chain, monkeypatch, cli_e
         {"session_key": "other"},
         {"module_id": session.repo.modules()[0]["id"]},
     ):
-        assert not tools.save_checkpoint(
-            session.root, {**spec, **other}, memory_token=first["token"]
-        )["ok"]
-    assert not tools.save_checkpoint(session.root, spec, memory_token=ctx["token"])["ok"]
-    record = tools.save_checkpoint(
-        session.root, spec, memory_token=first["token"], context_token=ctx["token"]
+        with pytest.raises(BioFlowError):
+            checkpoints.save_checkpoint(session, CheckpointSpec.model_validate({**spec, **other}), memory_token=first["token"])
+    with pytest.raises(BioFlowError):
+        checkpoints.save_checkpoint(session, CheckpointSpec.model_validate(spec), memory_token=ctx["token"])
+    record = checkpoints.save_checkpoint(
+        session, CheckpointSpec.model_validate(spec), memory_token=first["token"], context_token=ctx["token"]
     )
     assert (
-        record["ok"] and "_memory_marks" not in str(record) and "_context_marks" not in str(record)
+        record["id"] and "_memory_marks" not in str(record) and "_context_marks" not in str(record)
     )
     monkeypatch.setattr(context_delta, "baselines", context_delta.Baselines())
     refreshed = memory(session, since="checkpoint")

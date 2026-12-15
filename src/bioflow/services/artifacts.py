@@ -12,35 +12,85 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import BioFlowError, SafetyError, UsageError
-from ..core.fingerprints import file_fingerprint, fingerprint_matches
+from ..core.fingerprints import check_file, compare_fingerprints, file_fingerprint
 from ..core.ids import now_iso
 from ..core.models import ArtifactSpec, Ownership
 from ..core.paths import normalize_relpath, relative_posix, resolve_project_path
+from ..core.script_io import SUFFIXES
 from ..runtime import Session
 from ..storage.repositories import Repository
 
+TEXT_SUFFIXES = {".txt", ".tsv", ".csv", ".json", ".md", ".svg"}
+TEXT_LIMIT = 65536
 PROTECTED_KINDS = {"input", "script", "evidence"}
 
 
+def controlled_text(path, kind, size):
+    return (
+        isinstance(size, int)
+        and 0 <= size <= TEXT_LIMIT
+        and (
+            path.suffix.lower() in TEXT_SUFFIXES
+            or (kind == "script" and path.suffix.lower() in SUFFIXES)
+        )
+    )
+
+
+def reuse_issue(artifact, observation):
+    """A metadata match is useful for locating a file but cannot certify its bytes."""
+    exists, reason = observation
+    if reason or not exists:
+        return reason or "file_unavailable"
+    if not (artifact["fingerprint"] or {}).get("sha256"):
+        return "digest_unverified"
+    return None
+
+
+def artifact_decision(artifact, observation, checks):
+    """Combine the file proof with the producer's live dependency decision."""
+    reason = reuse_issue(artifact, observation)
+    reasons = [reason] if reason else []
+    producer = artifact.get("producing_run_id")
+    if not producer and artifact.get("kind") in {"output", "figure", "table"}:
+        reasons.append("producer_unknown")
+    if producer:
+        decision = checks.get(producer)
+        if decision is None:
+            reasons.append("producer_unusable")
+        elif not decision["reusable"]:
+            reasons.extend(decision["reasons"]["reusable"])
+    return {
+        "integrity_verified": reason is None,
+        "reusable": not reasons,
+        **({"review_reasons": list(dict.fromkeys(reasons))} if reasons else {}),
+    }
+
+
 def artifact_availability(root: Path, artifact: dict[str, Any]) -> tuple[bool, str | None]:
-    """Check whether an artifact path can be used, without reading file contents."""
+    """Check stored proof for bounded text. Never substitute metadata for a skipped digest."""
+    fp = artifact["fingerprint"] or {}
     try:
         path = resolve_project_path(root, artifact["relpath"])
-        if not path.is_file():
-            return False, "missing_on_disk"
-        observed = file_fingerprint(path)
+        verify = (
+            artifact["storage_status"] == "present"
+            and not artifact.get("protected")
+            and controlled_text(path, artifact.get("kind"), fp.get("size"))
+        )
+        check = check_file(fp, path, verify_digest=verify)
     except BioFlowError:
         return False, "unsafe_path"
     except OSError:
         return False, "file_unavailable"
+    if check.reason in ("missing", "not_regular"):
+        return False, "missing_on_disk"
+    if check.reason == "file_unavailable":
+        return False, check.reason
     if artifact["storage_status"] != "present":
         return True, artifact["storage_status"]
-    registered = artifact["fingerprint"]
-    if any(
-        key in registered and registered[key] != observed[key]
-        for key in ("size", "mtime_ns", "inode", "device")
-    ):
-        return True, "fingerprint_changed"
+    if not check.matches:
+        return True, check.reason if check.strength == "none" else "fingerprint_changed"
+    if fp.get("sha256") and check.strength != "sha256":
+        return True, "digest_unverified"
     return True, None
 
 
@@ -84,7 +134,17 @@ def record_artifact(
     fingerprint: dict[str, Any] = {}
     size: int | None = None
     if exists:
-        fingerprint = file_fingerprint(path, strong=strong)
+        # Shared scripts are read-only evidence, never archive candidates.
+        if (
+            not is_protected
+            and (ownership == "owned" or kind == "script" and ownership == "shared")
+            and controlled_text(path, kind, path.stat().st_size)
+        ):
+            strong = True
+        try:
+            fingerprint = file_fingerprint(path, strong=strong, max_bytes=TEXT_LIMIT)
+        except OSError as exc:
+            raise SafetyError("登记期间文件不可读或身份变化，请重新核对") from exc
         size = fingerprint.get("size")
     status = "present" if exists else "missing"
 
@@ -93,9 +153,18 @@ def record_artifact(
             existing["producing_run_id"] == producing_run_id
             and existing["kind"] == kind
             and existing["storage_status"] == "present"
-            and existing["fingerprint"].get("size") == fingerprint.get("size")
-            and existing["fingerprint"].get("mtime_ns") == fingerprint.get("mtime_ns")
+            and exists
+            and compare_fingerprints(existing["fingerprint"], fingerprint).matches
+            and (
+                existing["protected"]
+                or not strong
+                or existing["fingerprint"].get("sha256") == fingerprint.get("sha256")
+            )
         ):
+            if is_protected and not existing["protected"]:
+                raise SafetyError("已登记为未保护，拒绝静默忽略保护升级")
+            if existing["ownership"] != ownership:
+                raise SafetyError("重复登记的归属不一致")
             return existing
 
     artifact_id = repo.insert_artifact(
@@ -178,21 +247,25 @@ def artifact_entries(
         entries = repo.artifacts()
         run = None
 
+    from .eligibility import assess_runs
+
+    observed = {}
+    producers = {a["producing_run_id"] for a in entries if a["producing_run_id"]}
+    checks = assess_runs(session, producers, availability=observed)
     result = []
     for artifact in entries:
         path = session.root / artifact["relpath"]
-        exists = path.exists()
-        drift = None
-        if artifact["storage_status"] == "present" and not exists:
-            drift = "missing_on_disk"
-        elif (
-            artifact["storage_status"] == "present"
-            and exists
-            and artifact["fingerprint"]
-            and not fingerprint_matches(artifact["fingerprint"], path)
-        ):
-            drift = "fingerprint_changed"
-        producing = repo.find_run(artifact["producing_run_id"]) if artifact["producing_run_id"] else None
+        aid = artifact["id"]
+        if aid not in observed:
+            observed[aid] = artifact_availability(session.root, artifact)
+        exists, reason = observed[aid]
+        decision = artifact_decision(artifact, observed[aid], checks)
+        if valid_only and not decision["reusable"]:
+            continue
+        drift = reason if artifact["storage_status"] == "present" else None
+        producing = (
+            repo.find_run(artifact["producing_run_id"]) if artifact["producing_run_id"] else None
+        )
         if valid_only:
             if producing is None or producing["validity"] != "valid":
                 continue
@@ -201,6 +274,7 @@ def artifact_entries(
         result.append(
             {
                 **artifact,
+                **decision,
                 "exists": exists,
                 "path": relative_posix(session.root, path) if exists else artifact["relpath"],
                 "abs_path": str(path),

@@ -11,8 +11,9 @@ from ..core.errors import ConflictError, UsageError
 from ..core.health import SEVERITIES, assess, graph_issues
 from ..core.ids import canonical_json
 from ..core.paths import normalize_relpath
-from . import discovery, project, warm_cache
+from . import claim_impact, discovery, project, warm_cache
 from .dependency_versions import edit_snapshot
+from .eligibility import assess_runs
 from .review_cache import Latest
 
 _graph_cache = Latest("graph")
@@ -183,6 +184,7 @@ def _impact_data(session, path, modules):
 
 
 def impact(session, *, path=None, modules=None):
+    revision = session.revision
     trace, lookup, branches = _impact_data(session, path, modules)
     result = deepcopy(trace)
     result["runs"] = [dict(lookup[rid]) for rid in result["via"]]
@@ -190,10 +192,18 @@ def impact(session, *, path=None, modules=None):
     result["branches"] = [
         {"id": b["id"], "name": b["name"]} for b in branches if b["id"] in impacted_branches
     ]
+    result["claims"] = claim_impact.affected_claims(session, trace)
+    _check(session, revision)
     return result
 
 
-def impact_page(session, *, path=None, section="runs", offset=0, limit=20):
+def impact_page(session, *, path=None, section="runs", offset=0, limit=20, version_id=None):
+    if section == "claims":
+        from .claim_review import page
+
+        return page(session, path=path, version_id=version_id, offset=offset, limit=limit)
+    if version_id is not None:
+        raise UsageError("version_id 仅适用 claims")
     if offset < 0 or not 1 <= limit <= 100 or section not in {"runs", "files"}:
         raise UsageError("section 取 runs 或 files，offset 非负，limit 为 1 到 100")
     report, lookup, _ = _impact_data(session, path, None)
@@ -216,11 +226,18 @@ def impact_page(session, *, path=None, section="runs", offset=0, limit=20):
     }
 
 
-def dashboard(session, *, summary=False):
+def dashboard(session, *, summary=False, with_eligibility=False, observer=None, include_sources=True):
     revision = session.revision
     status = _dashboard_status(session, revision)
+    if status["branches"]:
+        from .branches import live_blockers
+
+        status = {**status, "branches": [
+            {**b, "usable": not live_blockers(session, b, set(b["tips"]))}
+            for b in status["branches"]
+        ]}
     meta = {**status["project"], "revision": revision}
-    delta = discovery.changes(session)
+    delta = discovery.changes(session, observer=observer) if observer else discovery.changes(session)
     stats = None
     if summary and all(r["status"] == "added" for r in delta["changes"]):
         stats = warm_cache.read(session, "summary")
@@ -253,6 +270,11 @@ def dashboard(session, *, summary=False):
         _check(session, meta["revision"])
         return {**base, "documents": {k: docs[k]["integrity"] for k in ("progress", "parameters")}}
     nodes = [dict(row) for row in graph["nodes"]]
+    # Eligibility observes the filesystem. Never include it in the reusable graph.
+    if with_eligibility:
+        eligibility = assess_runs(session, {n["run_id"] for n in nodes}, known_edges=graph["edges"], include_sources=include_sources)
+        for n in nodes:
+            n["eligibility"] = eligibility[n["run_id"]]
     for n in nodes:
         source = status["sources"].get(n["run_id"])
         if source:
@@ -301,7 +323,7 @@ def health_report(session, *, severity=None, offset=0, limit=50):
 def report(session, format):
     if format not in {"text", "html"}:
         raise UsageError("--format 仅支持 text 或 html")
-    data = dashboard(session)
+    data = dashboard(session, with_eligibility=True)
     if format == "text":
         return data
     template = (

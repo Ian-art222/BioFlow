@@ -9,7 +9,6 @@ touched.
 
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -21,10 +20,12 @@ from ..core.errors import (
     UsageError,
 )
 from ..core.fingerprints import file_fingerprint, fingerprint_matches
-from ..core.ids import new_id, now_iso
-from ..core.paths import resolve_project_path
+from ..core.ids import json_digest, new_id, now_iso
+from ..core.paths import move_no_replace, resolve_project_path
+from ..core.policy import load_policy
 from ..runtime import Session
 from ..storage.repositories import Repository
+from .artifacts import TEXT_LIMIT, controlled_text
 
 TRASH_DIR = ".bioflow/trash"
 
@@ -55,7 +56,8 @@ def _artifact_blockers(
         reasons.append("artifact 标记为受保护")
     if artifact["ownership"] != "owned":
         reasons.append(f"归属不是 owned（{artifact['ownership']}）")
-    if session.bundle.is_protected(relpath):
+    module = repo.module_by_relpath(relpath.split("/")[0])
+    if session.bundle.is_protected(relpath) or session.is_protected(relpath, module):
         reasons.append("位于受保护目录")
     if relpath in _formal_documents(session) or relpath in {"bioflow.yaml"}:
         reasons.append("正式文档/配置文件不可归档")
@@ -75,6 +77,8 @@ def _artifact_blockers(
             if run and run["execution_status"] in {"registered", "running"}:
                 reasons.append(f"运行 {ref['run_id'][:8]} 尚未结束")
     siblings = [a for a in repo.artifacts(relpath=relpath) if a["storage_status"] == "present"]
+    if any(a["protected"] or a["ownership"] != "owned" for a in repo.artifacts(relpath=relpath)):
+        reasons.append("同一路径关联受保护或非独占版本")
     if len(siblings) > 1:
         reasons.append("同一路径存在多个 present 版本，需要人工确认")
     try:
@@ -88,8 +92,11 @@ def _artifact_blockers(
         reasons.append("不是普通文件")
     if _is_hardlink(path):
         reasons.append("硬链接文件（可能被外部共享）")
-    if artifact["fingerprint"] and not fingerprint_matches(artifact["fingerprint"], path):
-        reasons.append("文件指纹与登记不符")
+    if reasons:
+        return reasons
+    if (not controlled_text(path, artifact["kind"], artifact["fingerprint"].get("size"))
+            or not fingerprint_matches(artifact["fingerprint"], path, strong=True)):
+        reasons.append("缺乏原始强指纹或与登记不符")
     return reasons
 
 
@@ -100,13 +107,16 @@ def collect_archive_candidates(
     branch_names: list[str] | None = None,
 ) -> dict[str, Any]:
     repo = session.repo
-    if branch_names:
-        from .branches import branch_closure
+    from .branches import partition_branches, resolve_branch
 
-        target_runs: set[str] = set()
-        for name in branch_names:
-            branch = repo.branch_by_name(name) or repo.branch(name)
-            target_runs |= branch_closure(session, branch["id"])
+    if branch_names and run_ids:
+        raise UsageError("--run 与 --branch 不可混用")
+    selected = [resolve_branch(session, name) for name in branch_names or []]
+    if any(b["status"] == "accepted" for b in selected):
+        raise SafetyError("不可归档已接受分支")
+    _, _, target_runs, retained = partition_branches(repo, {b["id"] for b in selected})
+    if selected:
+        target_runs -= retained
     elif run_ids:
         target_runs = set(run_ids)
         for run_id in run_ids:
@@ -116,7 +126,7 @@ def collect_archive_candidates(
             "归档需要明确范围：--run <run-id> 或 --branch <name>",
             recovery_hint="BioFlow 不会对全项目做猜测式清理",
         )
-    keep_runs = {r["id"] for r in repo.runs() if r["id"] not in target_runs}
+    keep_runs = retained | {r["id"] for r in repo.runs() if r["id"] not in target_runs}
 
     candidates: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
@@ -169,6 +179,8 @@ def prepare_archive(
             "配置中已关闭归档功能",
             details={"cleanup.archive_enabled": False},
         )
+    revision = session.revision
+    run_ids = list(dict.fromkeys(run_ids or []))
     preview = collect_archive_candidates(
         session, run_ids=run_ids, branch_names=branch_names
     )
@@ -182,29 +194,33 @@ def prepare_archive(
                 "archive_relpath": f"{TRASH_DIR}/{plan_id}/{candidate['artifact_id']}/{filename}",
             }
         )
-    body = {**preview, "items": items, "plan_id": plan_id}
+    body = {**preview, "items": items, "plan_id": plan_id,
+            "policy_digest": json_digest(session.bundle.raw)}
     plan = prepare_plan(
         session,
         kind="archive",
         request={"run_ids": run_ids or [], "branches": branch_names or []},
         plan=body,
+        expected_revision=revision,
     )
     return {"plan": plan, "preview": preview, "items": items}
 
 
-def prepare_restore(session: Session, artifact_ids: list[str]) -> dict[str, Any]:
-    from .plans import prepare_plan
+def preview_restore(session: Session, artifact_ids: list[str]) -> dict[str, Any]:
+    revision = session.revision
 
     repo = session.repo
     items = []
-    for artifact_id in artifact_ids:
+    for artifact_id in dict.fromkeys(artifact_ids):
         artifact = repo.artifact(artifact_id)
         if artifact["storage_status"] != "archived":
             raise ConflictError(
                 "只有已归档的成果可以恢复",
                 details={"artifact_id": artifact_id, "status": artifact["storage_status"]},
             )
-        target = session.root / artifact["relpath"]
+        if not artifact["fingerprint"].get("sha256"):
+            raise ConflictError("旧记录缺少登记时摘要，待人工核验")
+        target = resolve_project_path(session.root, artifact["relpath"])
         op = next(
             (
                 o
@@ -232,13 +248,22 @@ def prepare_restore(session: Session, artifact_ids: list[str]) -> dict[str, Any]
         for i in items
         if i["target_exists"]
     ]
-    plan = prepare_plan(
+    return {"plan": None, "items": items, "conflicts": conflicts, "base_revision": revision}
+
+
+def prepare_restore(session: Session, artifact_ids: list[str]) -> dict[str, Any]:
+    from .plans import prepare_plan
+
+    preview = preview_restore(session, artifact_ids)
+    preview["policy_digest"] = json_digest(session.bundle.raw)
+    preview["plan"] = prepare_plan(
         session,
         kind="restore",
         request={"artifact_ids": artifact_ids},
-        plan={"items": items, "conflicts": conflicts, "base_revision": session.revision},
+        plan={key: value for key, value in preview.items() if key != "plan"},
+        expected_revision=preview["base_revision"],
     )
-    return {"plan": plan, "items": items, "conflicts": conflicts}
+    return preview
 
 
 def _all_file_operations(repo: Repository) -> list[dict[str, Any]]:
@@ -248,198 +273,137 @@ def _all_file_operations(repo: Repository) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _claim_plan(repo: Repository, plan: dict[str, Any]) -> None:
+    from .plans import approval_blockers
+
+    if repo.plan(plan["id"]) != plan or approval_blockers(plan, repo.revision()):
+        raise ConflictError("文件操作计划已变化或过期，请重新预览")
+    repo.update_plan(plan["id"], status="applying")
+
+
+def _check_move(session: Session, relpath: str, source: Path) -> None:
+    if session.is_protected(relpath) or relpath in _formal_documents(session) or relpath == "bioflow.yaml":
+        raise SafetyError("当前策略禁止移动此文件")
+    if not source.is_file() or _is_hardlink(source):
+        raise SafetyError("移动只允许独立普通文件")
+
+
 def apply_archive_plan(session: Session, plan: dict[str, Any]) -> dict[str, Any]:
-    items = plan["plan"].get("items", [])
-    plan_id = plan["id"]
-    if not items:
-        with session.write() as tx:
-            repo = Repository(tx.conn)
-            repo.update_plan(plan_id, status="applied")
-            session.event(tx, "plan_applied:archive", target_type="plan", target_id=plan_id,
-                          payload={"moved": 0})
-        return {"moved": [], "failed": [], "note": "没有可归档文件"}
-
-    with session.write() as tx:
-        repo = Repository(tx.conn)
-        repo.update_plan(plan_id, status="applying")
-        for item in items:
-            repo.insert_file_operation(
-                {
-                    "plan_id": plan_id,
-                    "artifact_id": item["artifact_id"],
-                    "old_relpath": item["relpath"],
-                    "archive_relpath": item["archive_relpath"],
-                    "expected_fingerprint": item["fingerprint"],
-                    "phase": "pending",
-                }
-            )
-        session.event(
-            tx,
-            "archive_started",
-            target_type="plan",
-            target_id=plan_id,
-            payload={"files": len(items)},
-        )
-
-    moved: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
-    operations = {
-        op["artifact_id"]: op for op in session.repo.file_operations(plan_id)
-    }
-
-    for item in items:
-        op = operations.get(item["artifact_id"])
-        if op is None:
-            failed.append(
-                {"artifact_id": item["artifact_id"], "relpath": item["relpath"],
-                 "error": "找不到该成果的归档操作记录"}
-            )
-            continue
-        try:
-            source = resolve_project_path(session.root, item["relpath"])
-            dest = resolve_project_path(
-                session.root, item["archive_relpath"], allow_metadata=True
-            )
-            dest.resolve().relative_to((session.root / TRASH_DIR).resolve())
-            if not source.exists():
-                raise ConflictError("源文件已不存在", details={"path": item["relpath"]})
-            if source.is_symlink():
-                raise SafetyError("拒绝移动符号链接", details={"path": item["relpath"]})
-            if not fingerprint_matches(item["fingerprint"], source, strong=True):
-                raise ConflictError(
-                    "文件在预览后发生变化，拒绝归档",
-                    details={"path": item["relpath"]},
-                    recovery_hint="请重新执行 --prepare 生成新计划",
-                )
-            if dest.exists():
-                raise ConflictError("归档目标已存在", details={"path": item["archive_relpath"]})
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if os.stat(source).st_dev != os.stat(dest.parent).st_dev:
-                raise SafetyError(
-                    "归档目标与源文件不在同一设备，V0.1 不支持跨设备移动",
-                    details={"path": item["relpath"]},
-                )
-            os.replace(source, dest)
-            with session.write() as tx:
-                repo = Repository(tx.conn)
-                repo.update_file_operation(op["id"], phase="moved")
-                repo.update_artifact(
-                    item["artifact_id"], storage_status="archived", relpath=item["relpath"]
-                )
-                session.event(
-                    tx,
-                    "artifact_archived",
-                    target_type="artifact",
-                    target_id=item["artifact_id"],
-                    payload={"relpath": item["relpath"], "archive_relpath": item["archive_relpath"]},
-                )
-            moved.append(
-                {"artifact_id": item["artifact_id"], "relpath": item["relpath"],
-                 "archive_relpath": item["archive_relpath"]}
-            )
-        except Exception as exc:  # noqa: BLE001 - recorded per file, not swallowed
-            with session.write() as tx:
-                repo = Repository(tx.conn)
-                repo.update_file_operation(op["id"], phase="failed", error=str(exc))
-            failed.append({"artifact_id": item["artifact_id"], "relpath": item["relpath"],
-                           "error": str(exc)})
-
-    status = "applied" if not failed else ("partial" if moved else "failed")
-    with session.write() as tx:
-        repo = Repository(tx.conn)
-        repo.update_plan(plan_id, status=status)
-        session.event(
-            tx,
-            "archive_finished",
-            target_type="plan",
-            target_id=plan_id,
-            payload={"moved": len(moved), "failed": len(failed), "status": status},
-        )
-    return {
-        "plan_id": plan_id,
-        "status": status,
-        "moved": moved,
-        "failed": failed,
-        "recovery_hint": "如出现 partial，请运行 bioflow doctor 获取逐文件恢复建议"
-        if failed
-        else None,
-    }
+    return _transfer(session, plan, restore=False)
 
 
 def apply_restore_plan(session: Session, plan: dict[str, Any]) -> dict[str, Any]:
-    items = plan["plan"].get("items", [])
-    plan_id = plan["id"]
-    conflicts = plan["plan"].get("conflicts", [])
-    if conflicts:
-        raise ConflictError(
-            "恢复目标已存在文件，拒绝覆盖",
-            details={"conflicts": conflicts},
-            recovery_hint="请先手工处理原路径文件后再恢复",
-        )
+    if plan["plan"].get("conflicts"):
+        raise ConflictError("恢复目标已存在文件，拒绝覆盖")
+    return _transfer(session, plan, restore=True)
+
+
+def _checked_move(session, repo, plan, item, restore):
+    aid = item["artifact_id"]
+    artifact = repo.artifact(aid)
+    rel = item["relpath"]
+    fp = item["fingerprint"]
+    if (artifact["relpath"] != rel or artifact["fingerprint"] != fp
+            or artifact["protected"] or artifact["ownership"] != "owned"):
+        raise ConflictError("成果身份或保护状态变化")
+    original = resolve_project_path(session.root, rel)
+    if not controlled_text(original, artifact["kind"], fp.get("size")):
+        raise ConflictError("无法在受控范围内核验原始强指纹")
+    archived = resolve_project_path(session.root, item["archive_relpath"], allow_metadata=True)
+    archived.relative_to(session.root / TRASH_DIR)
+    if restore:
+        op = _archive_operation(repo, aid)
+        if (not op or op["archive_relpath"] != item["archive_relpath"]
+                or not any(row["id"] == op["id"] and row["expected_fingerprint"] == fp
+                           for row in repo.file_operations(op["plan_id"]))
+                or artifact["storage_status"] != "archived"
+                or any(a["storage_status"] == "present" or a["protected"] or a["ownership"] != "owned"
+                       for a in repo.artifacts(relpath=rel))):
+            raise ConflictError("归档来源或路径占用发生变化")
+        src, dst = archived, original
+    else:
+        req = plan["request"]
+        if not session.policy.cleanup.archive_enabled:
+            raise SafetyError("当前策略已禁用归档")
+        fresh = collect_archive_candidates(session, run_ids=req["run_ids"], branch_names=req["branches"])
+        if aid not in {a["artifact_id"] for a in fresh["candidates"]}:
+            raise ConflictError("文件或保留范围已变更")
+        src, dst = original, archived
+    _check_move(session, rel, src)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink() or src.stat().st_dev != dst.parent.stat().st_dev:
+        raise ConflictError("目标被占用或跨设备")
+    current = load_policy(session.root)
+    module = repo.module_by_relpath(rel.split("/")[0])
+    if (json_digest(current.raw) != plan["plan"].get("policy_digest")
+            or current.is_protected(rel, module)
+            or (not restore and not current.applicable_to(module).cleanup.archive_enabled)):
+        raise SafetyError("磁盘策略已改变或不允许移动，请重新预览")
+    if not fingerprint_matches(fp, src, strong=True):
+        raise ConflictError("原始强指纹不符，拒绝移动")
+    move_no_replace(src, dst)
+    if not fingerprint_matches(fp, dst, strong=True):
+        raise ConflictError("移动后身份不符，请人工核对")
+
+
+def _transfer(session, plan, *, restore):
+    items = plan["plan"]["items"]
+    pid, kind = plan["id"], plan["kind"]
+    key = "restored" if restore else "moved"
     with session.write() as tx:
         repo = Repository(tx.conn)
-        repo.update_plan(plan_id, status="applying")
-
-    restored: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
+        _claim_plan(repo, plan)
+        operations = {}
+        for item in items:
+            aid = item["artifact_id"]
+            if aid in operations:
+                raise ConflictError("计划含重复成果")
+            operations[aid] = repo.insert_file_operation({
+                "plan_id": pid, "artifact_id": aid,
+                "old_relpath": item["relpath"], "archive_relpath": item["archive_relpath"],
+                "expected_fingerprint": item["fingerprint"], "phase": "pending",
+            })
+        session.event(tx, kind + "_started", target_type="plan", target_id=pid,
+                      payload={"files": len(items)})
+        expected = tx.revision
+    completed, failed = [], []
     for item in items:
+        aid = item["artifact_id"]
         try:
-            archive_path = resolve_project_path(
-                session.root, item["archive_relpath"], allow_metadata=True
-            )
-            archive_path.resolve().relative_to((session.root / TRASH_DIR).resolve())
-            target = resolve_project_path(session.root, item["relpath"])
-            if target.exists():
-                raise ConflictError("目标路径已存在文件", details={"path": item["relpath"]})
-            if not archive_path.exists():
-                raise NotFoundError(
-                    "归档文件不存在", details={"path": item["archive_relpath"]}
-                )
-            if item.get("fingerprint") and not fingerprint_matches(
-                item["fingerprint"], archive_path, strong=True
-            ):
-                raise ConflictError(
-                    "归档文件指纹与登记不符，拒绝恢复",
-                    details={"path": item["archive_relpath"]},
-                    recovery_hint="请核对归档文件来源；BioFlow 不会把被改写的文件恢复为有效成果",
-                )
-            target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(archive_path, target)
             with session.write() as tx:
                 repo = Repository(tx.conn)
-                fp = file_fingerprint(target, strong=True)
-                repo.update_artifact(
-                    item["artifact_id"], storage_status="present", fingerprint=fp
-                )
-                session.event(
-                    tx,
-                    "artifact_restored",
-                    target_type="artifact",
-                    target_id=item["artifact_id"],
-                    payload={"relpath": item["relpath"]},
-                )
-            restored.append({"artifact_id": item["artifact_id"], "relpath": item["relpath"]})
-        except Exception as exc:  # noqa: BLE001
-            failed.append({"artifact_id": item["artifact_id"], "error": str(exc)})
-
-    status = "applied" if not failed else ("partial" if restored else "failed")
+                if repo.revision() != expected or repo.plan(pid)["status"] != "applying":
+                    raise ConflictError("项目修订已变化，操作停止")
+                _checked_move(session, repo, plan, item, restore)
+                repo.update_file_operation(operations[aid], phase=key)
+                repo.update_artifact(aid, storage_status="present" if restore else "archived")
+                session.event(tx, "artifact_restored" if restore else "artifact_archived",
+                              target_type="artifact", target_id=aid,
+                              payload={"operation_id": operations[aid], "relpath": item["relpath"],
+                                       "archive_relpath": item["archive_relpath"]})
+                expected = tx.revision
+            completed.append({k: item[k] for k in ("artifact_id", "relpath", "archive_relpath")})
+        except Exception as exc:
+            with session.write() as tx:
+                repo = Repository(tx.conn)
+                if repo.plan(pid)["status"] != "applying":
+                    raise ConflictError("操作已经由其他会话处理") from exc
+                repo.update_file_operation(operations[aid], phase="failed", error=str(exc))
+                session.event(tx, kind + "_failed", target_type="artifact", target_id=aid,
+                              payload={"operation_id": operations[aid]})
+            failed.append({"artifact_id": aid, "relpath": item["relpath"], "error": str(exc)})
+            break
+    status = "applied" if not failed else ("partial" if completed else "failed")
     with session.write() as tx:
         repo = Repository(tx.conn)
-        repo.update_plan(plan_id, status=status)
-        session.event(
-            tx,
-            "restore_finished",
-            target_type="plan",
-            target_id=plan_id,
-            payload={"restored": len(restored), "failed": len(failed), "status": status},
-        )
-    return {
-        "plan_id": plan_id,
-        "status": status,
-        "restored": restored,
-        "failed": failed,
-        "note": "恢复只还原文件位置，科学有效性状态不会因此改变",
-    }
+        if repo.plan(pid)["status"] != "applying":
+            raise ConflictError("操作已由其他会话处理")
+        repo.update_plan(pid, status=status)
+        session.event(tx, kind + "_finished", target_type="plan", target_id=pid,
+                      payload={key: len(completed), "failed": len(failed), "status": status})
+    return {"plan_id": pid, "status": status, key: completed, "failed": failed,
+            "pending": len(items) - len(completed) - len(failed),
+            "note": "仅调整文件位置。中断后先执行 recover 检查，科学状态不变。"}
 
 
 def _archive_operation(repo: Repository, artifact_id: str) -> dict[str, Any] | None:
@@ -495,10 +459,9 @@ def _purge_blockers(
         reasons.append("归档路径不是普通文件")
     if _is_hardlink(archive_path):
         reasons.append("归档文件仍有硬链接，可能被外部引用")
-    if artifact["fingerprint"] and not fingerprint_matches(
-        artifact["fingerprint"], archive_path, strong=True
-    ):
-        reasons.append("归档文件指纹与登记不符，拒绝永久删除")
+    if (not reasons and (not controlled_text(archive_path, artifact["kind"], artifact["fingerprint"].get("size"))
+                         or not fingerprint_matches(artifact["fingerprint"], archive_path, strong=True))):
+        reasons.append("归档缺乏原始强指纹或与登记不符，拒绝永久删除")
     for ref in repo.refs_for_artifact(artifact["id"]):
         run = repo.find_run(ref["run_id"])
         if run is None:
@@ -596,7 +559,7 @@ def apply_purge_plan(session: Session, plan: dict[str, Any]) -> dict[str, Any]:
     items = plan["plan"].get("items", [])
     plan_id = plan["id"]
     with session.write() as tx:
-        Repository(tx.conn).update_plan(plan_id, status="applying")
+        _claim_plan(Repository(tx.conn), plan)
         session.event(
             tx,
             "purge_started",
@@ -628,7 +591,11 @@ def apply_purge_plan(session: Session, plan: dict[str, Any]) -> dict[str, Any]:
                  "error": f"归档路径不安全: {exc}"}
             )
             continue
-        fingerprint = file_fingerprint(path, strong=True)
+        fingerprint = file_fingerprint(path, strong=True, max_bytes=TEXT_LIMIT)
+        if not fingerprint.get("sha256") or fingerprint != artifact["fingerprint"]:
+            failed.append({"artifact_id": item["artifact_id"], "relpath": item["relpath"],
+                           "error": "归档身份变化，拒绝永久删除"})
+            continue
         try:
             path.unlink()
         except OSError as exc:

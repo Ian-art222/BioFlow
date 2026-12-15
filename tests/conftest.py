@@ -85,14 +85,24 @@ def make_run(
 
 
 @pytest.fixture
+def live_chain(session):
+    write_file(session.root, "1.数据质控/1.Script/01.Script-QC.R", "# synthetic")
+    return _qc_chain(session, suffix="tsv")
+
+
+@pytest.fixture
 def qc_chain(session: Session) -> dict[str, str]:
+    return _qc_chain(session)
+
+
+def _qc_chain(session, *, suffix="rds"):
     """QC -> Harmony -> Cluster -> (Annotation, DEG), plus an independent QC_v2 branch."""
     node_qc = make_node(session, "1.数据质控", "QC")
     qc = make_run(
         session,
         node_qc,
         params={"min_cells": 3},
-        outputs=["1.数据质控/4.Result/qc_v1.rds"],
+        outputs=[f"1.数据质控/4.Result/qc_v1.{suffix}"],
         script="1.数据质控/1.Script/01.Script-QC.R",
     )
     node_harmony = make_node(session, "2.细胞聚类", "Harmony")
@@ -101,7 +111,7 @@ def qc_chain(session: Session) -> dict[str, str]:
         node_harmony,
         inputs=[qc],
         params={"theta": 2},
-        outputs=["2.细胞聚类/4.Result/harmony_v1.rds"],
+        outputs=[f"2.细胞聚类/4.Result/harmony_v1.{suffix}"],
     )
     node_cluster = make_node(session, "2.细胞聚类", "Cluster")
     cluster = make_run(
@@ -109,14 +119,14 @@ def qc_chain(session: Session) -> dict[str, str]:
         node_cluster,
         inputs=[harmony],
         params={"resolution": 0.8},
-        outputs=["2.细胞聚类/4.Result/cluster_v1.rds"],
+        outputs=[f"2.细胞聚类/4.Result/cluster_v1.{suffix}"],
     )
     node_anno = make_node(session, "2.细胞聚类", "Annotation")
     anno = make_run(
         session,
         node_anno,
         inputs=[cluster],
-        outputs=["2.细胞聚类/4.Result/anno_v1.rds"],
+        outputs=[f"2.细胞聚类/4.Result/anno_v1.{suffix}"],
     )
     node_deg = make_node(session, "2.细胞聚类", "DEG")
     deg = make_run(

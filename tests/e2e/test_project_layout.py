@@ -113,7 +113,10 @@ def test_workspace_branch_isolation(tmp_path):
             register_module(s, path="1.分析")
             node = make_node(s, "1.分析", "Synthetic")
             run = make_run(s, node, outputs=["1.分析/4.Result/data.txt"])
-        assert tools.create_branch(root, root.name, [run])["ok"]
+            from bioflow.services import branches
+
+            assert not tools.create_branch(root, root.name, [run])["ok"]
+            branches.create_branch(s, name=root.name, tips=[run])
     for root in (left, right):
         assert [b["name"] for b in tools.open_project(root)["data"]["branches"]] == [root.name]
 

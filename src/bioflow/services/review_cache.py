@@ -1,5 +1,6 @@
 """Resolve the most recent relevant event per projection without writing on reads."""
 
+import os
 from threading import Lock
 
 # Unknown actions are barriers for every projection. Only explicitly audited
@@ -26,6 +27,10 @@ _AFFECTS = {
     "module_registered": ("status", "inventory", "trace"),
 }
 HISTORY_LIMIT = 1024
+
+
+def enabled():
+    return os.getenv("BIOFLOW_QUERY_CACHE") != "0"
 
 
 def affected(action, target):
@@ -78,7 +83,7 @@ class Latest:
 
     def read(self, session, revision, load, *, scope=None, allowed=lambda _: True):
         stamp = session.db.context_stamp()
-        if stamp is None:
+        if stamp is None or not enabled():
             return load()
         key = (cache_key(session, self.name, revision, stamp), scope)
         with self._lock:

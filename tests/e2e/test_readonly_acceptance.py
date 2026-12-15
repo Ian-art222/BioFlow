@@ -16,7 +16,6 @@ def test_readonly_acceptance_passes_and_changes_nothing(project_root: Path) -> N
     session = Session.open(project=str(project_root))
     session.close()
     env = dict(os.environ)
-    env["PYTHONPATH"] = f"{REPO / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), "--project", str(project_root)],
         capture_output=True,
@@ -77,7 +76,7 @@ def test_extended_documents_require_supported_templates(project_root):
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(os.environ, PYTHONPATH=str(REPO / "src")),
+        env=dict(os.environ),
     )
     assert proc.returncode == 1
     report = json.loads(proc.stdout)

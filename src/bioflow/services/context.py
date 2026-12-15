@@ -11,19 +11,22 @@ Default behaviour is deliberately conservative:
 from __future__ import annotations
 
 import heapq
+import os
 from collections import Counter, OrderedDict
+from itertools import islice
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
 from ..core.errors import ConflictError, UsageError
 from ..core.ids import canonical_json, json_digest
-from ..core.state_rules import is_usable
+from ..core.state_rules import is_usable, run_eligibility
 from ..runtime import Session
 from . import review_cache, task_context, warm_cache
-from .artifacts import artifact_availability
+from .artifacts import artifact_availability, artifact_decision
 from .context_delta import Refresh, owner_tag
 from .document_state import document_state
+from .eligibility import assess_runs
 
 
 def _score(texts: list[str], needles: list[str]) -> int:
@@ -48,6 +51,8 @@ _rank_lock = Lock()
 
 
 def _rank_cached(session, scope, revision, **options):
+    if not review_cache.enabled():
+        return _rank_page(session, **options)
     stamp = session.db.context_stamp()
     anchor = (stamp, revision)
     task = options["task"]
@@ -55,6 +60,7 @@ def _rank_cached(session, scope, revision, **options):
         anchor = review_cache.cache_key(session, "focus" if task else "candidates", revision, stamp)
     key = (
         anchor,
+        os.getenv("BIOFLOW_SEARCH_FAST") if options["query"] else None,
         scope,
         options["offsets"],
         options["budget"],
@@ -67,7 +73,7 @@ def _rank_cached(session, scope, revision, **options):
                 _rankings.move_to_end(key)
                 return _rankings[key]
     result = _rank_page(session, **options)
-    groups, _, counts, _, _ = result
+    groups, _, counts, _, _, _ = result
     if (
         stamp is not None
         and sum(map(len, groups)) + len(counts) <= 256
@@ -79,6 +85,34 @@ def _rank_cached(session, scope, revision, **options):
             if len(_rankings) > 64:
                 _rankings.popitem(last=False)
     return result
+
+
+def _search_literal(needles):
+    # SQLite lower() is ASCII-only. Retain the full live fallback for case
+    # mappings it cannot reproduce, repr escapes and Python's JSON null spelling.
+    for term in sorted(needles, key=len, reverse=True):
+        # None is stored as null. Unicode İ and K can lower to ASCII i or k.
+        if term in "none" or "i" in term or "k" in term:
+            continue
+        if all((c.isascii() and (c.isalnum() or c in "_-./")) or "一" <= c <= "鿿" for c in term):
+            return term
+    return ""
+
+
+def _search_rows(repo, rows, needles, hits, review_status, include_history):
+    literal = _search_literal(needles)
+    rows = iter(rows)
+    while batch := list(islice(rows, 400)):
+        eligible = {
+            r["id"] for r in batch
+            if (review_status is None or r["review_status"] == review_status)
+            and (include_history or is_usable(r))
+        }
+        fields = repo.search_fields(eligible, hits, literal)
+        for r in batch:
+            if detail := fields.get(r["id"]):
+                r.update(detail)
+            yield r
 
 
 def _rank_page(
@@ -98,12 +132,12 @@ def _rank_page(
     """Keep scope-wide warnings and counts independent of result pagination."""
     needles = list(dict.fromkeys(query.lower().split()))
     fts_hits: set[str] = set()
+    fast = bool(query) and os.getenv("BIOFLOW_SEARCH_FAST") != "0"
+    diagnostic = None
     if query:
         from . import index as index_service
 
-        for hit in index_service.search(session, query, limit=max(limit * 4, 20)):
-            if hit["source_type"] == "run":
-                fts_hits.add(hit["source_id"])
+        fts_hits, diagnostic = index_service.run_hits(session, query, max(limit * 4, 20))
 
     # Even the shortest history record has >64 characters of mandatory JSON
     # keys. Keep one extra row to ensure truncation is signalled.
@@ -125,7 +159,7 @@ def _rank_page(
                         ((0, 0) if task is not None else 0, -pos, summary["heads"][group][pos])
                     )
             counts = Counter(summary["modules"]) if count_modules else Counter()
-            return groups, totals, counts, hidden, summary["incomplete"]
+            return groups, totals, counts, hidden, summary["incomplete"], None
     run_counts = Counter()
     incomplete = hidden_count = 0
     totals = [0, 0]
@@ -135,7 +169,11 @@ def _rank_page(
     groups = ([], [])
     saved = warm_cache.read(session, "candidates") if not query and not branch_id else None
     if saved is None:
-        rows = repo.context_candidates(module_id, branch_id, search=bool(query), labels=bool(focus))
+        rows = repo.context_candidates(
+            module_id, branch_id, search=bool(query) and not fast, labels=bool(focus)
+        )
+        if fast:
+            rows = _search_rows(repo, rows, needles, fts_hits | {query}, review_status, include_history)
     else:
         rows = (
             {
@@ -162,6 +200,8 @@ def _rank_page(
         group = int(hidden)
         score = 0
         if query:
+            if "params" not in run:
+                continue
             texts = [
                 run["logical_name"],
                 run["method"] or "",
@@ -195,7 +235,7 @@ def _rank_page(
                 hits[:] = [entry for entry in hits if entry[0][0]]
             hits.sort(reverse=True)
             del hits[: offsets[group]]
-    return groups, tuple(totals), run_counts, hidden_count, incomplete
+    return groups, tuple(totals), run_counts, hidden_count, incomplete, diagnostic
 
 
 def get_context(
@@ -274,12 +314,15 @@ def get_context(
     if since is not None or since_file is not None:
         if cursor is not None:
             raise UsageError("增量跟踪仅适用于首页，续读时请省略增量选项")
+        task = checkpoint["task"] if checkpoint else {}
+        owner = owner_tag(meta["project_id"], session_key, module_id, branch_id, task)
         refresh = Refresh(
-            scope,
+            json_digest([scope, task["task_id"], task["step_id"], task["epoch"]])
+            if task.get("task_id") else scope,
             budget,
             since,
             since_file,
-            owner=owner_tag(meta["project_id"], session_key, module_id, branch_id),
+            owner=owner,
             checkpoint=checkpoint,
         )
         budget = refresh.page_budget
@@ -288,7 +331,7 @@ def get_context(
         [repo.module(module_id)] if module_id else ([] if index_only or focused else repo.modules())
     )
     chosen_branch = repo.branch(branch_id) if branch_id else None
-    groups, totals, run_counts, hidden_count, incomplete = _rank_cached(
+    groups, totals, run_counts, hidden_count, incomplete, diagnostic = _rank_cached(
         session,
         scope,
         revision,
@@ -357,6 +400,8 @@ def get_context(
                 "validity_note": "有效" if run["validity"] == "valid" else run["validity"],
             }
         )
+        if index_only:
+            current_runs[-1]["eligibility"] = run_eligibility({**run, **states[rid]})
         for artifact in refs.get(rid, []):
             artifact_id = artifact["id"]
             producer_id = artifact["producing_run_id"]
@@ -381,7 +426,28 @@ def get_context(
                 }
             )
 
+    checks = {}
+    if not index_only:
+        checks = assess_runs(session, current_ids | referenced, availability=availability, known_refs=refs)
+        by_id = {a["id"]: a for group in refs.values() for a in group}
+        for entry in current_artifacts + unavailable_artifacts:
+            aid = entry["artifact_id"]
+            entry.update(artifact_decision(by_id[aid], availability[aid], checks))
+        for item in current_runs:
+            decision = checks[item["run_id"]]
+            if compact or summary:
+                # These views already carry the review label. Keep deltas field-local.
+                item["reusable"] = decision["reusable"]
+                item["formal_evidence"] = decision["formal_evidence"]
+                if not decision["reusable"]:
+                    item["review_reasons"] = decision["reasons"]["reusable"]
+            else:
+                item["eligibility"] = decision
     warnings: list[dict[str, Any]] = []
+    if diagnostic:
+        reason = {"missing": "缺失", "stale": "已过期", "no_hits": "未命中运行", "unavailable": "不可用"}
+        warnings.append({"code": "search_" + diagnostic,
+                         "message": f"搜索索引{reason[diagnostic]}，已按当前登记记录检索"})
     if query and not any(totals):
         warnings.append({"code": "no_matches", "message": "当前查询范围内没有匹配的运行"})
     if not include_history and hidden_count:
@@ -432,7 +498,7 @@ def get_context(
             "session_key": checkpoint["session_key"],
         }
         for run_id in checkpoint["task"].get("run_ids", []):
-            if not usable(run_id):
+            if not usable(run_id) or (run_id in checks and not checks[run_id]["reusable"]):
                 warnings.append(
                     {
                         "code": "checkpoint_references_invalid_run",
@@ -504,7 +570,7 @@ def get_context(
             {"type": "sqlite", "path": ".bioflow/state.sqlite", "revision": revision},
             *[
                 {"type": "artifact", "path": a["relpath"], "storage_status": a["storage_status"]}
-                for a in payload["current_artifacts"][:10]
+                for a in payload["current_artifacts"][:10] if a["reusable"]
             ],
         ]
     if summary or index_only:
@@ -699,6 +765,24 @@ def _enforce_budget(
     for run in current:
         for key in ("started_at", "ended_at", "match_score", "validity_note", "node_id", "method"):
             run.pop(key, None)
+    if fits():
+        return payload
+    for run in current:
+        if decision := run.pop("eligibility", None):
+            run["reusable"] = decision["reusable"]
+            if not decision["reusable"]:
+                run["review_reasons"] = decision["reasons"]["reusable"]
+    if fits():
+        return payload
+    if payload["project_summary"].get("branch") is None:
+        payload["project_summary"].pop("branch", None)
+    brief = {
+        "truncated": "已省略，按运行 ID 补读",
+        "formal_document_not_verified": "正式文档未核验，可能过时",
+    }
+    for warning in payload["warnings"]:
+        if warning["code"] in brief:
+            warning["message"] = brief[warning["code"]]
     if fits():
         return payload
     raise UsageError("字符预算不足以保留运行身份和告警，请提高 max_chars")

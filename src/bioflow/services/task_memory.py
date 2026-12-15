@@ -3,8 +3,10 @@
 from ..core.errors import ConflictError, UsageError
 from ..core.ids import canonical_json, json_digest
 from ..core.state_rules import is_usable
-from .artifacts import artifact_availability
+from . import decisions, task_identity
+from .artifacts import artifact_availability, artifact_decision
 from .context_delta import Refresh, memory_owner
+from .eligibility import assess_runs
 
 HISTORY_LIMIT = 8
 REFERENCE_LIMIT = 12
@@ -20,13 +22,13 @@ def _active(task):
     return set(_unique(task.get("open_errors", []) + task.get("next_steps", [])))
 
 
-def rollup(previous, spec):
+def rollup(previous, spec, current):
     """Keep a bounded synopsis of completed work preceding this checkpoint."""
     if not previous or (
         previous["module_id"],
         previous["branch_id"],
-        previous["task"]["task"].strip(),
-    ) != (spec.module_id, spec.branch_id, spec.task.strip()):
+        task_identity.identity(previous["task"]),
+    ) != (spec.module_id, spec.branch_id, task_identity.identity(current)):
         return None
     task = previous["task"]
     old = task.get("_rollup", {})
@@ -48,7 +50,9 @@ def rollup(previous, spec):
 
 def _prior(repo, checkpoint, current, *, collapse=False):
     def scope(cp):
-        return cp["session_key"], cp["module_id"], cp["branch_id"], cp["task"]["task"].strip()
+        task = cp["task"]
+        owner = task.get("task_id") or cp["session_key"]
+        return owner, cp["module_id"], cp["branch_id"], task_identity.identity(task)
 
     target = scope(checkpoint)
     seen = set(current)
@@ -98,17 +102,22 @@ def _fresh_completions(known, completed):
 def _live_rows(session, run_ids, artifact_ids):
     repo = session.repo
     page = repo.context_page(set(run_ids), params=False)
-    files = [(aid, repo.find_artifact(aid)) for aid in artifact_ids]
+    by_id = repo.artifacts_by_id(set(artifact_ids))
+    files = [(aid, by_id.get(aid)) for aid in artifact_ids]
     producers = {a["producing_run_id"] for _, a in files if a and a["producing_run_id"]}
     states = repo.context_states(set(run_ids) | producers)
+    availability = {}
+    checks = assess_runs(session, set(run_ids) | producers, availability=availability)
 
     def usable(rid):
-        return rid in states and is_usable(states[rid])
+        return rid in states and is_usable(states[rid]) and checks.get(rid, {}).get("reusable", False)
 
     runs = []
     for rid in run_ids:
         row = {"run_id": rid, "usable": usable(rid)}
         if rid in page:
+            if not checks[rid]["reusable"]:
+                row["review_reasons"] = checks[rid]["reasons"]["reusable"]
             row.update(
                 {
                     k: page[rid][k]
@@ -129,15 +138,43 @@ def _live_rows(session, run_ids, artifact_ids):
     for aid, artifact in files:
         reason = "missing_record"
         if artifact:
-            _, reason = artifact_availability(session.root, artifact)
+            if aid not in availability:
+                availability[aid] = artifact_availability(session.root, artifact)
+            _, reason = availability[aid]
             producer = artifact["producing_run_id"]
-            if reason is None and producer and not usable(producer):
+            if reason is None and producer and (producer not in states or not is_usable(states[producer])):
                 reason = "producer_unusable"
         row = {"artifact_id": aid, "available": reason is None}
         if reason:
             row["unavailable_reason"] = reason
+        if artifact:
+            row.update(artifact_decision(artifact, availability[aid], checks))
+        else:
+            row.update(integrity_verified=False, reusable=False)
         artifacts.append(row)
-    return sorted(runs, key=lambda r: r["usable"]), sorted(artifacts, key=lambda r: r["available"])
+
+    def severity(row):
+        if not row.get("usable", row.get("available")):
+            return 0
+        return 1 if row.get("review_reasons") else 2
+
+    summary = {}
+    risk = {}
+    count = unchecked = 0
+    for rows, key in ((runs, "run_id"), (artifacts, "artifact_id")):
+        rows.sort(key=severity)
+        for row in rows:
+            if severity(row) == 2:
+                break
+            count += 1
+            risk.setdefault(key, row[key])
+            if row.get("missing") or row.get("unavailable_reason") == "missing_record":
+                unchecked += 1
+    if count:
+        summary["risk"] = {**risk, "count": count}
+    if count or max(len(runs), len(artifacts)) > REFERENCE_LIMIT:
+        summary.update(unchecked=unchecked, lookup="bioflow checkpoint show --id <checkpoint_id>")
+    return runs[:REFERENCE_LIMIT], artifacts[:REFERENCE_LIMIT], summary
 
 
 def _version_rows(runs):
@@ -207,7 +244,8 @@ def project(
     task = checkpoint["task"]
     refresh = None
     if since is not None or since_file is not None:
-        key = json_digest(["memory-v1", session.project_id, *scope])
+        owner = memory_owner(session.project_id, *scope, task)
+        key = json_digest(["memory-v2", owner, compact_runs])
         if compare_session:
             key = json_digest([key, compare_session])
         refresh = Refresh(
@@ -217,12 +255,12 @@ def project(
             since_file,
             memory=True,
             checkpoint=checkpoint,
-            owner=memory_owner(session.project_id, *scope, task["task"]),
+            owner=owner,
         )
         budget = refresh.page_budget
     run_ids = list(dict.fromkeys(task.get("run_ids", [])))
     artifact_ids = list(dict.fromkeys(task.get("artifact_ids", [])))
-    runs, artifacts = _live_rows(session, run_ids[:REFERENCE_LIMIT], artifact_ids[:REFERENCE_LIMIT])
+    runs, artifacts, scan = _live_rows(session, run_ids, artifact_ids)
     active = _active(task)
     completed = [v for v in _unique(task.get("completed_steps", [])) if v not in active]
     errors = _unique(task.get("open_errors", []))
@@ -265,7 +303,7 @@ def project(
             not other
             or other["module_id"] != checkpoint["module_id"]
             or other["branch_id"] != checkpoint["branch_id"]
-            or other["task"]["task"].strip() != task["task"].strip()
+            or task_identity.identity(other["task"]) != task_identity.identity(task)
         ):
             raise UsageError("比较需指定同一任务、模块与分支的会话")
         known = set(_unique(other["task"].get("completed_steps", [])))
@@ -295,11 +333,19 @@ def project(
     result = {
         "checkpoint_id": checkpoint["id"],
         "task": clip(task["task"]),
+        **task_identity.fields(task),
+        **decisions.handoff(session, task),
+        **scan,
         "status": "unconfirmed",
         "truncated": False,
         "omitted": remaining,
         **{key: [] for key in values},
     }
+    if "decision" in result:
+        choice = result["decision"]
+        choice["reason"] = clip(choice["reason"])
+        if clipped:
+            result.setdefault("lookup", "bioflow decision show --task-id <task_id>")
     if shared:
         result["shared_run_state"] = shared
     if overlap is not None:
@@ -374,6 +420,10 @@ def project(
     # Reserve a place for each current category before filling with more history.
     order = ("next_steps", run_key) if compact_runs else (run_key, "next_steps")
     priority = ("open_errors", *order, "artifacts")
+    if "risk" in scan:
+        urgent = [key for key, field in ((run_key, "run_id"), ("artifacts", "artifact_id"))
+                  if field in scan["risk"]]
+        priority = tuple(dict.fromkeys(["open_errors", *urgent, *order, "artifacts"]))
     for key in priority:
         if values[key]:
             append(key, values[key][0])
