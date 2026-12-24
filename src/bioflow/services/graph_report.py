@@ -1,55 +1,59 @@
-"""Read-only, self-contained dependency graph export."""
+"""Public graph projection of the workbench's existing read-only observation."""
 
-from __future__ import annotations
+from secrets import token_urlsafe
 
-from importlib import resources
+from ..core.errors import StorageError
 
-from ..core.errors import ConflictError
-from ..core.ids import canonical_json
-from ..runtime import Session
-from .nodes import graph_view
+_FIELDS = (
+    "run_id",
+    "node",
+    "module",
+    "module_id",
+    "version",
+    "execution_status",
+    "validation_status",
+    "validity",
+    "review_status",
+)
 
 
-def graph_html(
-    session: Session,
-    *,
-    module_id: str | None = None,
-    branch_id: str | None = None,
-    run_id: str | None = None,
-    depth: int | None = None,
-) -> str:
-    meta = session.meta
-    graph = graph_view(
-        session, module_id=module_id, branch_id=branch_id, run_id=run_id, depth=depth
-    )
-    visible = {node["run_id"] for node in graph["nodes"]}
-    # Never embed paths, commands, parameters or evidence from the underlying runs.
-    branches = []
-    for branch in session.repo.branch_page(None, 0, -1):
-        if branch_id and branch_id != branch["id"]:
-            continue
-        tips = branch["tips"]
-        if tips and set(tips) <= visible:
-            branches.append(
-                {
-                    "id": branch["id"],
-                    "name": branch["name"],
-                    "tips": tips,
-                    "status": branch["status"],
-                }
+class GraphReport:
+    """Share one graph across tabs. Reuse flags are valid only for this observation."""
+
+    def __init__(self, session, data, previous):
+        self.revision = data["project"]["revision"]
+        runs = data["runs"]
+        if previous and previous.revision == self.revision:
+            self.structure = previous.structure
+            self.key = previous.key
+        else:
+            # Do not materialize parameters, commands or file bindings for every run.
+            methods = session.repo.graph_methods()
+            index = {row["run_id"]: i for i, row in enumerate(runs)}
+            if any(p not in index or c not in index for p, c in data["edges"]):
+                raise StorageError("依赖边引用了缺失的运行")
+            self.structure = {
+                "nodes": [
+                    {**{k: r[k] for k in _FIELDS}, "method": methods.get(r["run_id"])} for r in runs
+                ],
+                "edges": [(index[p], index[c]) for p, c in data["edges"]],
+                "branches": [
+                    {k: b[k] for k in ("id", "name", "tips", "status")} for b in data["branches"]
+                ],
+            }
+            # Unrelated project events need not cause a new layout or transfer.
+            self.key = (
+                previous.key
+                if previous and self.structure == previous.structure
+                else token_urlsafe(18)
             )
-    if meta["revision"] != session.revision:
-        raise ConflictError("导出期间项目已变化，请重新导出依赖图")
-    snapshot = {
-        "project": meta["name"],
-        "revision": meta["revision"],
-        "scoped": bool(module_id or branch_id or run_id),
-        "nodes": graph["nodes"],
-        "edges": graph["edges"],
-        "branches": branches,
-    }
-    template = (
-        resources.files("bioflow.templates").joinpath("graph.html").read_text(encoding="utf-8")
-    )
-    # HTML parses script end tags even in application/json blocks.
-    return template.replace("__BIOFLOW_GRAPH__", canonical_json(snapshot).replace("<", r"\u003c"))
+        reusable = {r["run_id"] for r in runs if r["eligibility"]["reusable"] is True}
+        self.reuse = "".join(
+            "1" if n["run_id"] in reusable else "0" for n in self.structure["nodes"]
+        )
+
+    def response(self, batch, since):
+        payload = dict(key=self.key, revision=self.revision, file_batch=batch, reuse=self.reuse)
+        if since != self.key:
+            payload.update(self.structure)
+        return payload

@@ -5,8 +5,8 @@ from bioflow.mcp import tools
 from bioflow.services import checkpoints, nodes
 from bioflow.storage.repositories import Repository
 from tests.conftest import make_node, make_run
+from tests.e2e.offline_report import extract
 from tests.e2e.test_dependency_versions import call
-from tests.e2e.test_html_graph import extract
 
 
 def test_live_eligibility_after_checkpoint(session, cli_env):

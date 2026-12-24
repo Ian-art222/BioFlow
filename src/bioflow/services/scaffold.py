@@ -70,6 +70,8 @@ def _assets() -> dict[str, bytes]:
 
 
 MANIFEST = "BioFlow/MANIFEST.json"
+# The original 4.1.0 bundle predates project-local skill discovery.
+PRIOR_SCAFFOLD = "9ffede62ac86ef4ebb9fdf5f600eb99c6b492a41e45dac6d238953d5fe570d0c"
 
 
 def workspace_assets() -> dict[str, bytes]:
@@ -104,7 +106,25 @@ def init_workspace(root: Path, *, dry_run: bool = False, **options: Any) -> dict
         raise BioFlowError(
             "BioFlow 安装缺少模板或技能文件，请使用完整安装", details={"file": exc.filename}
         ) from exc
+    # Keep a complete previous bundle intact. All other files and the corresponding
+    # manifest still undergo the usual byte-for-byte conflict checks.
+    rel = "BioFlow/bioflow/services/scaffold.py"
+    prior = resolve_project_path(root, rel)
+    if initialized and prior.is_file() and prior.stat().st_size < 65536:
+        original = prior.read_bytes()
+        if sha256(original).hexdigest() == PRIOR_SCAFFOLD:
+            files[MANIFEST] = files[MANIFEST].replace(
+                sha256(files[rel]).hexdigest().encode(), PRIOR_SCAFFOLD.encode()
+            )
+            files[rel] = original
     dirs = {f"Database/{sub}" for sub in DATA_DIRS}
+    # Only --workspace publishes skills for Codex. A home-level mount would be global.
+    if root == Path.home().resolve():
+        raise SafetyError("请在独立项目目录初始化，不能将技能挂载到用户主目录")
+    mounts = {
+        f".agents/skills/bioflow-{name}": Path(f"../../Bio-skill/bioflow-{name}") for name in SKILLS
+    }
+    dirs.add(".agents/skills")
     for rel in [*files, *dirs]:
         dirs.update(str(p) for p in Path(rel).parents if p != Path("."))
     pending = []
@@ -131,6 +151,22 @@ def init_workspace(root: Path, *, dry_run: bool = False, **options: Any) -> dict
             conflicts.append({"path": rel, "reason": "本地程序版本或内容不同，不混合安装"})
         else:
             preserved.append(rel)
+    # Validate the real parent via the standard guard. Never follow an existing leaf link.
+    parent = resolve_project_path(root, ".agents/skills")
+    for rel, expected in mounts.items():
+        target = parent / Path(rel).name
+        if target.is_symlink() and target.readlink() == expected:
+            preserved.append(rel)
+        elif target.is_symlink() or target.exists():
+            conflicts.append({"path": rel, "reason": "已有同名技能，不能覆盖"})
+        else:
+            pending.append(rel)
+
+    def action(rel: str) -> dict[str, str]:
+        if rel in mounts:
+            return {"path": rel, "action": "symlink", "target": str(mounts[rel])}
+        return {"path": rel, "action": "mkdir" if rel in dirs else "create"}
+
     if dry_run:
         return {
             "dry_run": True,
@@ -138,8 +174,7 @@ def init_workspace(root: Path, *, dry_run: bool = False, **options: Any) -> dict
             "blocked": bool(conflicts),
             "conflicts": conflicts,
             "preserved": preserved,
-            "actions": preview["actions"]
-            + [{"path": rel, "action": "mkdir" if rel in dirs else "create"} for rel in pending],
+            "actions": preview["actions"] + [action(rel) for rel in pending],
             "note": "保留既有规则、技能和原始数据，不创建一级分析模块",
         }
     if conflicts:
@@ -154,7 +189,9 @@ def init_workspace(root: Path, *, dry_run: bool = False, **options: Any) -> dict
             with session.write() as tx:
                 for rel in pending:
                     target = resolve_project_path(root, rel)
-                    if rel in dirs:
+                    if rel in mounts:
+                        target.symlink_to(mounts[rel], target_is_directory=True)
+                    elif rel in dirs:
                         target.mkdir()
                     else:
                         with target.open("xb") as stream:

@@ -1,4 +1,4 @@
-# BioFlow 4.0.0
+# BioFlow 4.2.0
 
 BioFlow 在本地管理科研项目、分析运行、依赖与成果，使用检查点为 AI Agent 提供可追溯的任务上下文。CLI、MCP 和本地 Web 共用项目状态。运行成功、校验、人工审阅、有效性和归档分开记录。
 
@@ -6,24 +6,24 @@ BioFlow 在本地管理科研项目、分析运行、依赖与成果，使用检
 
 **离线部署**　安装时备齐匹配平台的依赖。Web 仅监听 IPv4 回环，资源随包安装。浏览器可能自行联网，历史测试曾观察到 Firefox 外联。要求严格离线时，把服务、客户端、浏览器、驱动和子进程一并置于仅允许回环的系统级隔离环境，限制代理和 DNS。第三方网络隔离认证尚未完成。
 
-**文件保护**　归档与恢复只接受登记时已有强摘要的独占文件。自有、未保护的 txt、tsv、csv、json、md、svg 文件不超过 64 KiB 时登记摘要。未受保护的已登记小脚本（R、Python、Shell）也在此范围内核对摘要，脚本仍不可归档。历史弱记录须人工核验。未签发一次性令牌的 MCP 变更请求会被拒绝，请使用本地 CLI。
+**文件保护**　归档与恢复只接受登记时已有强摘要的独占文件。自有、未保护的 txt、tsv、csv、json、md、svg 文件不超过 64 KiB 时登记摘要。未受保护的已登记小脚本（R、Python、Shell）也在此范围内核对摘要，脚本仍不可归档。明确登记为 figure 的自有、未保护 PNG、PDF、SVG、TIFF 和 JPEG 上限为 16 MiB。历史弱记录须人工核验。未签发一次性令牌的 MCP 变更请求会被拒绝，请使用本地 CLI。
 
-[版本说明](RELEASE_NOTES.md) · [安装、升级和回滚](docs/UPGRADE.md) · [已知限制](docs/LIMITATIONS.md) · [发布清单](docs/RELEASE_CHECKLIST.md) · [项目空间](#创建项目空间) · [MCP](#mcp-接入) · [命令速查](#命令速查)
+[版本说明](RELEASE_NOTES.md) · [安装、升级和回滚](docs/UPGRADE.md) · [已知限制](docs/LIMITATIONS.md) · [发布清单](docs/RELEASE_CHECKLIST.md) · [项目空间](#创建项目空间) · [MCP](#mcp-接入) · [成果版本与回收站](#成果版本与回收站) · [命令速查](#命令速查)
 
 ## 安装
 
-从[项目发行页](https://github.com/Ian-art222/BioFlow/releases)取得两个发行包和 SHA256SUMS-4.0.0，放在同一目录，先核对维护者提供的摘要。将 WHEELS 指向已备齐对应平台依赖的离线目录。无需模型或 API Key。
+从[GitHub Release](https://github.com/Ian-art222/BioFlow/releases/tag/v4.2.0) 下载 wheel、源码包和 SHA256SUMS-4.2.0，在同一目录校验。将 WHEELS 指向已备齐对应平台依赖的离线目录。无需模型或 API Key。
 
 ```bash
-sha256sum -c SHA256SUMS-4.0.0
-python3.12 -m venv "$HOME/.venvs/bioflow-4.0.0"
-source "$HOME/.venvs/bioflow-4.0.0/bin/activate"
-python -m pip install --no-index --find-links "${WHEELS:?}" ./bioflow-4.0.0-py3-none-any.whl
+sha256sum -c SHA256SUMS-4.2.0
+python3.12 -m venv "$HOME/.venvs/bioflow-4.2.0"
+source "$HOME/.venvs/bioflow-4.2.0/bin/activate"
+python -m pip install --no-index --find-links "${WHEELS:?}" ./bioflow-4.2.0-py3-none-any.whl
 python -m pip check
 bioflow --version
 ```
 
-应显示 `bioflow 4.0.0`。MCP 和深度校验分别使用 `mcp`、`validation` 扩展，详见[安装手册](docs/UPGRADE.md)。先用全新的临时项目试用，Web 终端会打印本机地址，按 Ctrl+C 退出。
+应显示 `bioflow 4.2.0`。MCP 和深度校验分别使用 `mcp`、`validation` 扩展，详见[安装手册](docs/UPGRADE.md)。先用全新的临时项目试用，Web 终端会打印本机地址，按 Ctrl+C 退出。
 
 ```bash
 demo="$(mktemp -d)"
@@ -117,7 +117,7 @@ JSON
 重新激活环境并进入项目目录。无需重复初始化。同一任务沿用原来的 `session_key`，并行任务请使用不同的键。
 
 ```bash
-source "$HOME/.venvs/bioflow-4.0.0/bin/activate"
+source "$HOME/.venvs/bioflow-4.2.0/bin/activate"
 cd "$HOME/Projects/项目A"
 bioflow status
 bioflow checkpoint memory --session-key qc-review
@@ -158,7 +158,7 @@ bioflow scan -m A -m B --with-runs
 bioflow scan -m A -m B --with-runs --prepare
 bioflow plan show <plan-id>
 bioflow plan apply <plan-id> --digest <digest>
-bioflow graph --format html > graph.html
+bioflow web --port 0
 ```
 
 把 A、B 换成实际一级目录名。只登记模块时去掉 `--with-runs`。需要筛选脚本时可重复指定
@@ -260,10 +260,11 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 | `bioflow run invalidate <run-id> --reason ... --dry-run\|--prepare` | 级联失效（`node invalidate` 为别名） |
 | `bioflow graph --format tree\|json\|dot` | 依赖图 |
 | `bioflow graph --format mermaid` | 可直接粘贴到 Markdown 的依赖图 |
-| `bioflow graph --format html` | 自包含离线图谱，可筛选分支并点选运行追溯上下游 |
+| `bioflow web --port 0` | 实时全项目依赖图、上游与下游高亮、节点详情 |
 | `bioflow branch create/show/compare/accept/prune` | 探索分支 |
 | `bioflow plan list/show/apply/approve` | 计划与一次性令牌 |
 | `bioflow artifact register/list/archive/restore` | 成果登记与安全归档 |
+| `bioflow version add/list/switch/recycle/restore` | 成组管理图件和独占输出，切换当前版、回收或还原 |
 | `bioflow gc [--purge <id> --dry-run\|--prepare]` | 查看归档；永久回收需显式计划（默认关闭） |
 | `bioflow context` | 支持按模块、分支、关键词和 `--review-status` 筛选；`--include-history` 返回历史运行供诊断 |
 | `bioflow index rebuild/stats` | 重建检索索引或查看索引和缓存状态 |
@@ -295,6 +296,35 @@ Agent 应为每次登记生成并保存一个幂等键。以同一键和相同�
 
 退出码：`0` 成功、`2` 参数错误、`3` 对象不存在、`4` 状态冲突、`5` 安全拒绝、`6` IO/数据库、`7` 校验失败。
 
+## 成果版本与回收站
+
+同一幅图使用同一个分析节点，每版登记一次新的运行，写入独立目录，例如 `Figure 2/v1/`、`Figure 2/v2/`。旧文件被覆盖后无法通过回收站找回。共用的矩阵应作为上游输入登记。完成运行时将图件的 `kind` 设为 `figure`，将本版独占绘图表设为 `table`。运行成功时，`version_hint` 会提示可登记图件的运行及已有当前版本。
+
+在项目根目录执行下列命令，将占位符换成实际运行 ID。项目自带程序可将 `bioflow` 换成 `python BioFlow`。
+
+```bash
+bioflow version add RUN_V1 --reason "初稿"
+bioflow version add RUN_V2 --reason "放大标签，调整配色"
+bioflow version list
+bioflow version switch RUN_V2
+bioflow version switch RUN_V2 --prepare
+bioflow plan apply PLAN_ID --digest DIGEST
+```
+
+第一次登记的版本成为当前版。后续登记仅添加候选，并预览旧版回收范围。默认按运行成组，若有多幅图、弱指纹或不相关文件，用重复的 `--file` 明确指定每个要管理的项目相对路径。一条运行只能登记一组。核对计划后再使用其 ID 和摘要确认。操作完成须查看 `status`，遇到 `partial`、`failed` 或中断先执行 `bioflow recover`。各文件独立记录移动日志，未完成整组切换时当前版标记保持原值。
+
+| 需求 | 预览命令 |
+|---|---|
+| 仅找回第一版文件，保留当前选择 | `bioflow version restore RUN_V1` |
+| 重新使用第一版，同时回收旧选择 | `bioflow version switch RUN_V1` |
+| 回收未采用的候选或已还原的历史版 | `bioflow version recycle RUN_ID` |
+| 保留目标和最近一次使用的版本 | `bioflow version switch RUN_ID --keep 2` |
+| 切换时全部保留 | `bioflow version switch RUN_ID --keep 0` |
+
+每项操作都可用相同参数加 `--prepare` 生成计划，再按上例确认。默认 `--keep 1`，仅回收曾设为当前的版本中可安全移动的文件，未采用的候选保留。共享引用、保留分支、原始数据、脚本和受保护文件不会随版本移动。独占且有强摘要的文件移入 `.bioflow/trash/`，还原时拒绝覆盖。切换不改变运行的科学审阅或有效性。回收站不自动清空，永久删除沿用独立的 CLI 回收策略。
+
+在 `bioflow web` 的「回收站」可筛选归档文件、查看时间与大小、勾选两幅 PNG 并排对比、预览还原和切换。页面提供本地确认命令。工作台只按已加入版本的成果 ID 提供核验通过的 PNG，同机能访问工作台的人也能看到这些图片。请仅在可信环境中使用。
+
 ## 本机只读工作台
 
 在已初始化的项目中运行 `bioflow web`，打开终端显示的 `http://127.0.0.1:8765/`。端口被占用时用 `bioflow web --port 0` 自动选端口。按 Ctrl+C 停止服务。页面脚本、样式均随 wheel 安装，无需 CDN、Node.js 或云账号。命令只绑定 IPv4 回环地址，不能在浏览器切换项目或写入项目。
@@ -307,9 +337,9 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 user@host
 
 使用本机浏览器访问 `http://127.0.0.1:8765/`，结束时分别停止隧道和服务。请勿开放公网端口。工作台没有用户认证，同机其他用户也可能看到项目名称、路径与参数。只在可信设备上使用，避免把凭据写进登记参数。
 
-- 在「运行追溯」选择模块、分支，输入分析名或运行 ID 搜索。点选运行后显示直接上下游及参数、文件和作业观测。点击搜索返回筛选结果。编号只在本页有效。
+- 在「运行依赖图」选择模块、分支及状态。点选节点查看详情，点击空白处清除选择。
 - 页面分别显示项目修订、事件序号和文件观察批次。断线期间显示最后结果，重连时继续同步。共享盘或目录监听不可用时，请点击「刷新项目」重新检查文件。设置 `BIOFLOW_WATCH=0` 可禁用本地监听。
-- 工作台接口第 1 版使用 schema 4。库版本不符时只读服务拒绝启动，不自动迁移。页面提示接口不兼容时请重新加载。静态资源缺失时可使用下方离线快照或 `bioflow graph --format html > ../graph.html`。
+- 工作台接口第 1 版使用 schema 4。库版本不符时只读服务拒绝启动，不自动迁移。页面提示接口不兼容时请重新加载。静态资源缺失时请检查工作区程序版本，或用 `bioflow graph --format tree` 在终端查看。
 
 开发者可在已经备好依赖的测试环境中用下列命令复测离线安装。先将 `BIOFLOW_TEST_WHEEL` 和 `BIOFLOW_TEST_GECKODRIVER` 设为本机 wheel 与 geckodriver 的绝对路径，必要时用 `BIOFLOW_TEST_FIREFOX` 指定 Firefox。测试创建临时合成项目、临时安装目录与独立浏览器配置，核对两个标签页，退出后比较项目文件与 SQLite 主库。
 
@@ -377,21 +407,13 @@ bioflow plan apply <plan-id> --digest <digest>
 
 ## 交互式分析依赖图
 
-在已初始化的项目中将 HTML 输出重定向到一个新文件，再用浏览器打开。页面可离线使用。
-例如下面的命令会在当前目录创建带时间戳的快照。
+在项目目录运行 `bioflow web --port 0`，用浏览器打开终端给出的回环地址。默认展示全部已登记的运行版本与依赖。每个节点代表一次运行，箭头从上游指向下游。单独的 HTML 依赖图已移除。终端仍支持 tree、JSON、DOT 和 Mermaid。仪表盘及扫描审核页的 HTML 导出不受影响。
 
-```bash
-bioflow graph --format html > "BioFlow-$(date +%Y%m%d-%H%M%S).html"
-```
-
-默认展示全项目。搜索节点名称、方法或运行 ID，点选运行查看详情及上下游高亮。
-切换“相邻运行”“上游”“下游影响”可分别查看直接依赖、所有祖先和所有后代。
-分支筛选保留末端和祖先。大图用画布展示全部节点和边，可通过搜索定位后切换到局部图。
-也可以在导出时使用 `--branch`、`--module` 或 `--run <ID> --depth 2` 限定范围。
-局部快照只追溯导出范围中的依赖。图中标记的共享上游表示该运行在导出的图中有多个直接下游。
-
-快照包含项目名、模块名、方法、版本、运行 ID、状态、分支及依赖关系，分享前请核对内容。
-状态变化后需重新导出。图中“有效”仅表示运行的有效性，科研审阅和校验状态在详情中单独展示。
+- 选择节点，在侧栏核对运行、校验、有效性、审阅、续用资格、参数、文件与作业记录。历史执行成功不保证当前能续用。
+- 按节点名称、方法或运行 ID 搜索。模块和状态筛选保留匹配项之间的边。分支范围包括末端及所有祖先。点击「清除筛选」回到全项目。
+- 「双向」「上游」「下游」控制所选节点的传递依赖高亮。拖动画布平移。点击画布后滚轮缩放，或使用加减按钮。方向键平移，0 适应窗口，Esc 取消选择。大规模项目用 Canvas 绘制，搜索缩小范围后可以逐个聚焦节点。
+- 新运行、依赖变化和观察到的文件变化会更新页面。刷新不重置手动平移或缩放。如需看到视野外新增的节点，可点击「适应窗口」。断线时保留上次图形并标记待同步。页面重载在当前标签页内恢复视角。
+- 全图接口不包含参数、文件列表、命令和原始证据。详情按需读取。严格离线部署仍须在操作系统层面隔离浏览器、驱动、解析器与全部子进程。
 
 ## 正式文档检查和追加
 
@@ -441,7 +463,7 @@ bioflow graph --format html > "BioFlow-$(date +%Y%m%d-%H%M%S).html"
   `resume_session`、`get_checkpoint`、`find_nodes`、`compare_branches`、`get_plan_approval`、`inspect_node`、
   `list_external_jobs`、`list_artifacts`、`validate_outputs`、`preview_invalidation`、
   `preview_prune`、`inspect_documents`、`preview_progress`、`preview_parameters`。
-- 4.0.0 兼容性限制。下列登记工具和 prepare_approval、start_handoff、finish_handoff 暂无 CLI 签发的同范围令牌，调用会拒绝写入，请在本地 CLI 办理。包括 `create_branch`、`register_analysis`、`finish_analysis`、`register_artifact`、`save_checkpoint`
+- 4.2.0 兼容性限制。下列登记工具和 prepare_approval、start_handoff、finish_handoff 暂无 CLI 签发的同范围令牌，调用会拒绝写入，请在本地 CLI 办理。包括 `create_branch`、`register_analysis`、`finish_analysis`、`register_artifact`、`save_checkpoint`
   和 `record_job_observation`（设 `BIOFLOW_MCP_READONLY=1` 可全部关闭写入）。
 - 受控变更：`invalidate_node`、`accept_branch`、`prune_branch` 只接受
   `approved_plan_token`，令牌必须由本地 CLI `bioflow plan approve <plan-id>` 签发，一次性、绑定计划与 revision。
@@ -451,7 +473,7 @@ bioflow graph --format html > "BioFlow-$(date +%Y%m%d-%H%M%S).html"
 CLI 对应 `bioflow --json checkpoint memory --session-key review-42`。需要项目级风险和变化时用 `get_handoff(session_key=...)`。需要运行参数、实际输入产物和作业观测时再用 `resume_session(session_key=...)`。
 需要完整检查点或按检查点 ID、模块和分支定位时，可用 `get_checkpoint`。
 `register_analysis`、`finish_analysis` 和 `save_checkpoint` 通过 MCP 提供嵌套参数 schema。
-`get_context` 默认精简，`save_checkpoint` 和 `finish_analysis` 原有写入回执仅适用于旧版，4.0.0 未授权请求返回错误。
+`get_context` 默认精简，`save_checkpoint` 和 `finish_analysis` 原有写入回执仅适用于旧版，4.2.0 未授权请求返回错误。
 这三个工具支持 `detail="full"` 读取完整字段。
 完整 MCP 中，按需选择上下文粒度可以减少重复传入大段参数和产物路径。
 
@@ -707,7 +729,7 @@ bioflow --json claim verify trace.json
 
 如决定关闭该提案，先核对回放中的 `withdraw_digest`，再运行 `bioflow --json proposal withdraw PLAN_ID --digest WITHDRAW_DIGEST` 生成撤销计划。检查新计划后，用 `bioflow plan apply NEW_PLAN_ID --digest NEW_DIGEST` 应用。只有本机 CLI 可操作，原始运行、文件、审阅事件及科学决定均保留。
 
-### 4.0.0 跨会话只读核对
+### 4.2.0 跨会话只读核对
 
 在获准本机以 CLI 保存结构化任务。首次用 `bioflow --json --project "$PROJECT" checkpoint save --spec -` 输入含 task、session_key、task_action=create 的 JSON。续存用返回的 task.task_id，省略 task_action，带上当前任务、范围、运行、成果、已完成步骤、下一步和阻塞信息。MCP 的 save_checkpoint 保留兼容接口，当前拒绝写入。只读环境不得转用 CLI 写入。
 

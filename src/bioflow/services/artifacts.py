@@ -25,7 +25,19 @@ TEXT_LIMIT = 65536
 PROTECTED_KINDS = {"input", "script", "evidence"}
 
 
-def controlled_text(path, kind, size):
+FIGURE_LIMIT = 16 * 1024 * 1024
+FIGURE_SUFFIXES = {".png", ".pdf", ".svg", ".tif", ".tiff", ".jpg", ".jpeg"}
+
+
+def digest_limit(path, kind):
+    if kind == "figure" and path.suffix.lower() in FIGURE_SUFFIXES:
+        return FIGURE_LIMIT
+    return TEXT_LIMIT
+
+
+def digest_allowed(path, kind, size):
+    if digest_limit(path, kind) == FIGURE_LIMIT:
+        return isinstance(size, int) and 0 < size <= FIGURE_LIMIT
     return (
         isinstance(size, int)
         and 0 <= size <= TEXT_LIMIT
@@ -67,14 +79,14 @@ def artifact_decision(artifact, observation, checks):
 
 
 def artifact_availability(root: Path, artifact: dict[str, Any]) -> tuple[bool, str | None]:
-    """Check stored proof for bounded text. Never substitute metadata for a skipped digest."""
+    """Check stored proof for bounded files. Never substitute metadata for a skipped digest."""
     fp = artifact["fingerprint"] or {}
     try:
         path = resolve_project_path(root, artifact["relpath"])
         verify = (
             artifact["storage_status"] == "present"
             and not artifact.get("protected")
-            and controlled_text(path, artifact.get("kind"), fp.get("size"))
+            and digest_allowed(path, artifact.get("kind"), fp.get("size"))
         )
         check = check_file(fp, path, verify_digest=verify)
     except BioFlowError:
@@ -138,11 +150,11 @@ def record_artifact(
         if (
             not is_protected
             and (ownership == "owned" or kind == "script" and ownership == "shared")
-            and controlled_text(path, kind, path.stat().st_size)
+            and digest_allowed(path, kind, path.stat().st_size)
         ):
             strong = True
         try:
-            fingerprint = file_fingerprint(path, strong=strong, max_bytes=TEXT_LIMIT)
+            fingerprint = file_fingerprint(path, strong=strong, max_bytes=digest_limit(path, kind))
         except OSError as exc:
             raise SafetyError("登记期间文件不可读或身份变化，请重新核对") from exc
         size = fingerprint.get("size")

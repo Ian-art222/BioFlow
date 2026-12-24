@@ -3,9 +3,11 @@
 权威需求见 `docs/PRD.md`，技术设计见 `docs/TDD.md`，设计取舍见 `docs/DESIGN_DECISIONS.md`。
 本文件只记录**实际完成的工作与测试证据**；未完成或未验证的内容单独列出，不以推测代替。
 
-- 当前版本：0.2.0（P1 完成，V1.0 验证待做）
+当前版本为 4.2.0。见[发布核查](RELEASE_CHECKLIST.md)和[实时 DAG 验证记录](dev/WEB_4.1.0.md)。以下按时间保留历史开发记录。
+
+- 历史版本：0.2.0（P1 完成，V1.0 验证待做）
 - 更新日期：2026-12-13
-- 当前阶段：阶段 0–5 与 P1（FR-18 ~ FR-22）已完成并测试；阶段 6（发布前验证）部分完成
+- 当时阶段：阶段 0–5 与 P1（FR-18 ~ FR-22）已完成并测试；阶段 6（发布前验证）部分完成
 
 ## 1. 开发与测试环境
 
@@ -1039,3 +1041,45 @@ Python 3.12 全部 572 项通过（227.11 秒）。HPC/NFS 现场验证仍待真
 ## 4.0.0 · 2026-12-15
 
 从 RC3 冻结源码重新构建正式双包。实装升级、隔离浏览器与回归的分组结果和首次失败见[检查清单](RELEASE_CHECKLIST.md)。公开历史排除独立评测组织者的私有材料。
+
+## 4.1.0 · 2026-12-15 · 开发版
+
+在 4.0.0 基础上整合工作台和运行 DAG。修改 web 下页面、样式、前端脚本及路由，新增 dag.js，调整 services 下 graph_report、workbench 与 storage 查询。CLI 移除 graph 的 HTML 格式并删除对应模板。同步更新版本、打包清单、升级资源校验、安装验证、使用说明和测试。保留其他 HTML 报告，未调整数据库或写权限。
+
+3 项接口测试先在原版复现 404。四种安装组合通过。修正分支测试误用返回字段后，3.11 sdist 与 3.12 wheel 各 811 通过、7 跳过。隔离 Firefox 组 10 通过，按 JUnit 用例合并去重为 818。万节点三万边活动区冷、热 P95 分别 699.514 和 1115.518 毫秒。构建摘要、首次失败、演示副本的指纹变化、浏览器测试与图更新时间见[验证记录](dev/WEB_4.1.0.md)。
+
+后续按[交接说明](dev/NEXT.md)复查。未提交、推送或发布，未进行独立网络认证和十万节点验收。
+
+### 2026-12-22 · 4.1.0 本地安装复验
+
+使用 Python 3.12.7 和本地 pip 缓存离线重建 wheel 与 sdist。两包通过 `scripts/release_check.py`，SHA-256 与 [4.1.0 开发验证记录](dev/WEB_4.1.0.md) 一致，保存在 `dist/4.1.0/`。因部分原始依赖 wheel 缓存缺失，新建独立用户虚拟环境，复制原开发环境中已安装的第三方依赖，再通过 pip 离线安装本次 wheel 及 dev、mcp、validation 扩展。保留原 4.0.0 环境。用户 PATH 中的 `bioflow` 入口指向 4.1.0 安装环境，在仓库外确认版本号、包元数据与实际模块路径一致，pip check 通过。
+
+- 安装版验收通过。使用 4.0.0 创建合成项目，完成升级、CLI/MCP/Web 三端一致性检查、程序回滚及备份恢复，恢复修订 3，回滚修订 7。
+- 安装版 pytest（取消 PYTHONPATH、独立临时 HOME、`-o pythonpath=`）通过 811 项，跳过 7 项，耗时 324.96 秒，无失败。7 项为需离线浏览器隔离的交互与交付用例，本机 unshare 网络隔离初始化受限，未启用该组。
+- Ruff、app.js 和 dag.js 的 Node 语法检查、Git 差异空白检查及包校验和检查通过。
+
+本次仅使用合成项目及本地构建资源，未提交、推送、联网或操作科研项目数据。
+
+### 2026-12-22 工作区技能挂载验证
+
+修改 services/scaffold.py 的项目挂载、冲突预检及旧版 4.1.0 兼容逻辑。test_project_layout.py、test_workspace_upgrade.py、test_discovery.py 共 37 项通过，相关 Python 文件通过 Ruff 检查。使用本机 CLI 在临时目录重复初始化，第二次新增路径为零。使用 Codex CLI 0.177.4 的 skills/list 刷新检查，普通项目与独立 Snakemake 目录各 0 项 BioFlow 技能，显式初始化的工作区 7 项，均为 repo 作用域。
+
+## 对话交付规则
+
+工作区初始化测试先复现缺少 PNG 预览要求，再验证项目指引和绘图技能包含交付规则。精简模板至 1189 字符，确保 MCP 首页完整返回。test_project_layout.py 与 test_workspace_upgrade.py 共 24 项通过，未测试客户端实际渲染。
+
+## 成果版本与回收站
+
+新增 `bioflow version add/list/switch/recycle/restore`。成功完成可核验图件的运行时返回登记提示。新增回收站视图、图片并排对比、回收原因和还原预览。扩展既有文件计划、操作日志与中断修复，使用项目内临时合成图、表和模拟中断验证。更新绘图技能和 README。未改动已有科研项目。
+
+先验证服务缺失、通用归档可绕过当前版保护、回切中断后未补登记选择等失败，再实现相应逻辑。开发期间全量 pytest 为 820 通过、7 跳过、1 失败。失败项 `test_cli_starts_and_stops_without_optional_packages` 在发出 SIGINT 后等待子进程退出超出 5 秒，单测复跑和后续两次相关回归均通过，未修改超时阈值。最终定向回归 91 项通过，覆盖版本、Web、恢复、归档、文件身份、Agent 流程、工作区初始化和升级。Firefox 162.0 实测 PNG 加载、两图对比、回切预览与 390/1280 像素宽度。Ruff、Node 语法检查及 git diff --check 通过。
+
+```bash
+BIOFLOW_TEST_GECKODRIVER=/snap/bin/geckodriver .venv/bin/python -m pytest --tb=short -o addopts='' -q tests/integration/test_versions.py tests/e2e/test_web.py tests/integration/test_recovery*.py tests/integration/test_agent_flow.py tests/e2e/test_project_layout.py tests/e2e/test_workspace_upgrade.py tests/integration/test_archive.py tests/integration/test_artifact_identity.py
+```
+
+## 4.2.0 · 2026-12-24
+
+先更新版本和 sdist 清单测试，确认旧版 4.1.0 在版本断言失败。更新至 4.2.0，将版本管理服务列入源码包，保留 schema 4。工作区补挂技能依旧核对文件摘要和对应程序清单。补齐发行说明、升级文档及限制。
+
+全量 pytest 一次通过 833 项，无失败或跳过，用时 421.56 秒，含 Firefox 交互和实际 wheel 交付。安装版定向测试在 wheel、sdist 环境各通过 54 项。两种发行包从 4.0.0 和 4.1.0 分别升级并回滚成功。源码包重建 wheel 与发行 wheel 字节相同。暂存区单独导出后复核两个发行包通过。详见[发布核查](RELEASE_CHECKLIST.md)。

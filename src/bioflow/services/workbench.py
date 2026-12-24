@@ -15,6 +15,7 @@ from . import claim_review, inventory_watch, overview
 from .artifacts import artifact_availability
 from .eligibility import assess_runs
 from .external_jobs import list_external_jobs
+from .graph_report import GraphReport
 
 WEB_API = 1
 
@@ -28,6 +29,8 @@ class ReadOnlyProject:
         self.observer = None
         self.snapshot = None
         self.batch = 0
+        self.graph_report = None
+        self.graph_cursor = None
         self.project_id = None
         with self.session() as session:
             self.project_id = session.project_id
@@ -83,6 +86,8 @@ class ReadOnlyProject:
 
     def _summary(self, session, observer=None):
         data = overview.dashboard(session, with_eligibility=True, observer=observer, include_sources=False)
+        if observer is not None:
+            self.graph_report = GraphReport(session, data, self.graph_report)
         counts = data["counts"]
         state = "ready"
         if not counts["modules"]:
@@ -234,9 +239,19 @@ class ReadOnlyProject:
                     "watched_dirs": len(self.observer.dirs) if self.observer.fd >= 0 else 0,
                 },
             }
+            self.graph_cursor = token
             if not previous or old_batch != self.batch:
                 data["overview"] = self.snapshot
             return data
+
+    def graph(self, since=None):
+        # Standalone clients also need file invalidation at an unchanged revision.
+        self.changes(self.graph_cursor)
+        with self.lock, self.session() as session:
+            report = self.graph_report
+            if self.snapshot is None or not report or report.revision != session.revision:
+                raise StorageError("项目发生变化，请重试")
+            return report.response(self.batch, since)
 
     def claims(self, **params):
         with self.session() as session:

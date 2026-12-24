@@ -7,8 +7,8 @@ from bioflow.mcp import tools
 from bioflow.services import checkpoints, nodes, plans
 from bioflow.storage.repositories import Repository
 from tests.conftest import make_node, make_run, write_file
+from tests.e2e.offline_report import extract
 from tests.e2e.test_dependency_versions import call
-from tests.e2e.test_html_graph import extract
 
 
 def choice(cli_env, q):

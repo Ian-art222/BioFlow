@@ -41,7 +41,6 @@ from ..services import (
     decisions,
     dependency_versions,
     discovery,
-    graph_report,
     handoff,
     numbers,
     overview,
@@ -49,6 +48,7 @@ from ..services import (
     proposals,
     scaffold,
     upgrades,
+    versions,
 )
 from ..services import cleanup as cleanup_service
 from ..services import context as context_service
@@ -79,6 +79,7 @@ dependency_app = typer.Typer(help="查看和修正已登记的上游版本", no_
 branch_app = typer.Typer(help="探索分支", no_args_is_help=True)
 proposal_app = typer.Typer(help='运行版本变更审阅', no_args_is_help=True)
 plan_app = typer.Typer(help="操作计划（预览-确认-应用）", no_args_is_help=True)
+version_app = typer.Typer(help="成果版本与回收站", no_args_is_help=True)
 artifact_app = typer.Typer(help="成果登记与归档", no_args_is_help=True)
 claim_app = typer.Typer(help="陈述与证据版本", no_args_is_help=True)
 decision_app = typer.Typer(help="任务决策与人工审阅", no_args_is_help=True)
@@ -99,6 +100,7 @@ for name, sub in (
     ("proposal", proposal_app),
     ("plan", plan_app),
     ("artifact", artifact_app),
+    ("version", version_app),
     ("claim", claim_app),
     ("decision", decision_app),
     ("checkpoint", checkpoint_app),
@@ -750,9 +752,9 @@ def cmd_run_invalidate(
     _invalidate_impl(run_id, reason, dry_run, prepare)
 
 
-@app.command("graph", help="展示依赖图（tree/json/dot/mermaid/html）")
+@app.command("graph", help="展示依赖图（tree/json/dot/mermaid）")
 def cmd_graph(
-    format: str = typer.Option("tree", "--format", help="tree | json | dot | mermaid | html"),
+    format: str = typer.Option("tree", "--format", help="tree | json | dot | mermaid"),
     module: str | None = typer.Option(None, "--module", "-m"),
     branch: str | None = typer.Option(None, "--branch"),
     run_id: str | None = typer.Option(None, "--run"),
@@ -761,8 +763,7 @@ def cmd_graph(
     def action(session: Session):
         module_id = _module_ref(session, module)["id"] if module else None
         branch_id = branches_service.resolve_branch(session, branch)["id"] if branch else None
-        view = graph_report.graph_html if format == "html" else nodes_service.graph_view
-        return view(
+        return nodes_service.graph_view(
             session,
             module_id=module_id,
             branch_id=branch_id,
@@ -770,8 +771,10 @@ def cmd_graph(
             depth=depth,
         )
 
-    if format not in {"tree", "json", "dot", "mermaid", "html"}:
-        raise UsageError("--format 只能是 tree/json/dot/mermaid/html")
+    if format == "html":
+        raise UsageError("独立 HTML 依赖图已移除，请运行 bioflow web 查看实时依赖图")
+    if format not in {"tree", "json", "dot", "mermaid"}:
+        raise UsageError("--format 只能是 tree/json/dot/mermaid")
 
     def dot(data: dict[str, Any]) -> None:
         console.print(nodes_service.to_dot(data), markup=False, highlight=False)
@@ -783,7 +786,6 @@ def cmd_graph(
         "tree": rendering.render_graph,
         "dot": dot,
         "mermaid": mermaid,
-        "html": print,
     }.get(format, dot)
     _execute(action, renderer, raw_json=format == "json", read_only=True)
 
@@ -941,6 +943,42 @@ def cmd_plan_approve(plan_id: str = typer.Argument(...)) -> None:
 # --------------------------------------------------------------------------- #
 # artifacts
 # --------------------------------------------------------------------------- #
+@version_app.command("add", help="以一次成功运行的输出登记成果版本，并预览旧版回收范围")
+def cmd_version_add(
+    run_id: str,
+    reason: str = typer.Option(..., "--reason", help="改动说明"),
+    files: list[str] | None = typer.Option(None, "--file", help="限定输出相对路径，可重复"),
+) -> None:
+    _execute(lambda s: versions.add(s, run_id, reason=reason, files=files), rendering.render_payload)
+
+
+@version_app.command("list", help="查看当前、候选和已归档的成果版本")
+def cmd_version_list() -> None:
+    _execute(versions.history, rendering.render_versions, read_only=True)
+
+
+@version_app.command("switch", help="切换当前版本，先还原目标，再归档旧文件。默认只预览")
+def cmd_version_switch(
+    run_id: str,
+    keep: int = typer.Option(1, "--keep", help="含目标在内保留最近使用的 N 版，0 全保留"),
+    prepare: bool = typer.Option(False, "--prepare", help="生成待确认计划"),
+) -> None:
+    _execute(lambda s: versions.switch(s, run_id, keep=keep, prepare=prepare),
+             rendering.render_payload, read_only=not prepare)
+
+
+@version_app.command("recycle", help="将非当前版本的独占文件移入回收站。默认只预览")
+def cmd_version_recycle(run_id: str, prepare: bool = typer.Option(False, "--prepare")) -> None:
+    _execute(lambda s: versions.recycle(s, run_id, prepare=prepare),
+             rendering.render_payload, read_only=not prepare)
+
+
+@version_app.command("restore", help="仅将本版已归档文件还原至原位。默认只预览")
+def cmd_version_restore(run_id: str, prepare: bool = typer.Option(False, "--prepare")) -> None:
+    _execute(lambda s: versions.restore(s, run_id, prepare=prepare),
+             rendering.render_payload, read_only=not prepare)
+
+
 @artifact_app.command("register", help="登记成果文件（不复制大文件）")
 def cmd_artifact_register(
     spec: str = typer.Option(..., "--spec", help="artifact spec JSON"),

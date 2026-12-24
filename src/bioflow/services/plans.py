@@ -164,6 +164,12 @@ def apply_plan(
         if session.interface != "cli" or token is not None or not digest:
             raise SafetyError("工作区升级或回滚仅允许本地 CLI 使用计划摘要应用")
         return apply_upgrade(session, plan)
+    if kind == "version_switch":
+        from .versions import apply_switch
+
+        if session.interface != "cli" or token is not None or not digest:
+            raise SafetyError("成果切换仅允许本地 CLI 使用计划摘要应用")
+        return apply_switch(session, plan)
     if kind in FILE_KINDS:
         from . import cleanup
 
@@ -288,6 +294,8 @@ def approve_plan(session: Session, plan_id: str, *, ttl_minutes: int = TOKEN_TTL
     with session.write(bump_revision=False) as tx:
         repo = Repository(tx.conn)
         plan = repo.plan(plan_id)
+        if plan["kind"] == "version_switch":
+            raise SafetyError("成果版本切换仅限本地 CLI")
         if plan["kind"] == "proposal_withdrawal":
             raise SafetyError("撤销提案不签发令牌")
         if plan["kind"] == "dependency_revision":

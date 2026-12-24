@@ -1,3 +1,26 @@
+# BioFlow 4.2.0 发布核查
+
+2026-12-24 在 Linux x86_64、Python 3.12.7 上验证。使用临时目录和合成数据。下方 4.0.0 的历史结果单独保留。
+
+## 发行包与升级
+
+- 用 Hatchling 离线构建 wheel 与 sdist，通过 `scripts/release_check.py` 逐项核对元数据、入口和文件内容。wheel 中含 110 个包内文件，sdist 中含 115 个文件。两个包均通过 SHA-256 校验，使用 sdist 重建的 wheel 与发行 wheel 字节一致。
+- 分别在临时虚拟环境安装两个包，复用本机已安装的第三方依赖。两个环境均通过 `pip check`。本轮没有在 Python 3.11 复跑，也未从空白机器测试依赖下载。
+- 分别使用 4.0.0 和本地 4.1.0 开发版创建合成项目，升级到两个 4.2.0 安装版本，共四组。均通过 CLI、只读 MCP、Web 查询一致性、原程序清单恢复、保护文件、数据库完整性及外键检查。备份恢复后的修订号为 3，程序回滚后的修订号为 7。
+- 对已安装的 wheel 和 sdist 关闭 pytest 的源码路径注入，各通过 54 个版本管理、归档、恢复及项目升级测试。浏览器用例纳入全量测试，不重复累计。
+
+## 回归测试
+
+全量 pytest 在同一轮通过 833 项，0 失败、0 跳过，用时 421.56 秒。启用本地 Firefox、geckodriver 及实际 4.2.0 wheel，覆盖双标签同步、实时图、回收站 PNG 对比、还原预览和安装包交付。测试使用合成数据，本轮未进行独立网络隔离认证。
+
+```bash
+PIP_NO_INDEX=1 BIOFLOW_TEST_GECKODRIVER="$(command -v geckodriver)" \
+BIOFLOW_TEST_WHEEL="$PWD/dist/4.2.0/bioflow-4.2.0-py3-none-any.whl" \
+.venv/bin/python -m pytest -o addopts='' -q --tb=short
+```
+
+发行附件为 wheel、sdist、`SHA256SUMS-4.2.0` 和 `RELEASE_NOTES.md`。详见[版本说明](../RELEASE_NOTES.md)及[升级手册](UPGRADE.md)。
+
 # BioFlow 4.0.0 发布检查清单
 
 维护者于 2026-12-15 确定正式范围。W05 本次要求验证产品离线运行与系统隔离环境兼容性。独立网络认证、V03 真实模型配对和效率研究转入[后续路线图](ROADMAP.md)。HPC 和 NFS 不纳入支持范围。原 40 项严标准账本仍为 14/40，未将未完成项目记为通过。

@@ -46,7 +46,7 @@ def portable_web(root):
             assert select.select([proc.stdout], [], [], 15)[0]
             url = urlsplit(json.loads(proc.stdout.readline())["url"])
             assert url.hostname == "127.0.0.1"
-            for path in ("/", "/app.js", "/app.css", "/api/status", "/api/claims"):
+            for path in ("/", "/app.js", "/dag.js", "/app.css", "/api/status", "/api/graph", "/api/claims"):
                 with closing(HTTPConnection("127.0.0.1", url.port, timeout=10)) as connection:
                     connection.request("GET", path)
                     response = connection.getresponse()

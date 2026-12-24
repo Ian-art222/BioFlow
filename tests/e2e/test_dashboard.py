@@ -1,8 +1,8 @@
 from bioflow.mcp import tools
 from bioflow.services import branches
 from tests.conftest import make_node, make_run, write_file
+from tests.e2e.offline_report import extract
 from tests.e2e.test_dependency_versions import call
-from tests.e2e.test_html_graph import extract
 
 FILE = "1.数据质控/4.Result/qc_v1.rds"
 

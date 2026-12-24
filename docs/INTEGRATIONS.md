@@ -3,7 +3,7 @@
 BioFlow 不绑定任何 AI 客户端，也不假设宿主支持 Hooks。CLI 与 MCP 共用同一服务层，
 因此"客户端是否能自动调用"只影响便利性，不影响状态正确性。
 
-4.0.0 实装、迁移前备份和程序回退见[升级手册](UPGRADE.md)。MCP 启动和读取使用只读连接。旧库需要迁移时先退出客户端，按手册在本机操作。
+4.2.0 安装、迁移前备份和程序回退见[升级手册](UPGRADE.md)。MCP 启动和读取使用只读连接。旧库需要迁移时先退出客户端，按手册在本机操作。
 
 ## 1. MCP（Codex、Claude Code 等）
 
@@ -859,7 +859,7 @@ bioflow graph --format dot       # 交给 Graphviz：dot -Tpng graph.dot -o grap
 bioflow graph --format json      # 脚本处理
 ```
 
-图中节点是**运行版本**而非节点名；共享上游会出现多条入边，这是有意保留的溯源信息。
+用 `bioflow web --port 0` 打开[实时依赖图](../README.md#交互式分析依赖图)。每个点代表一个运行版本，箭头从上游指向下游。多个运行可共享同一上游。
 
 ## 6. 依赖修正与影响评估
 
@@ -899,7 +899,7 @@ bioflow graph --format json      # 脚本处理
 
 `dashboard --format html` 不依赖外部网络。快照含项目名、模块、节点、版本、运行 ID、分支、依赖、
 变化文件相对路径和正式文档状态。导出时省去项目绝对根路径、参数、命令、环境、脚本正文和修正原因。
-共享前仍应核对文件名和项目标签。若要按结构浏览完整依赖图，另用 `graph --format html`。
+共享前仍应核对文件名和项目标签。若要按结构浏览完整依赖图，使用 `bioflow web --port 0` 打开本地实时工作台。
 
 完整 MCP 提供以下只读工具。四工具交接模式不变。
 
@@ -948,3 +948,7 @@ get_handoff(checkpoint_id="检查点完整 ID")
   `impact_path` 给出一个关联文件示例，可用 `bioflow impact --path` 深入追溯。
   `priorities` 优先展示所列运行和示例文件的相关问题。每类默认 5 项，可指定 1–20 项。
   `truncated` 为真时可用 `get_project_health`、`get_checkpoint` 或 `resume_session` 读取详情。
+
+### 让 Codex 仅在选定工作区发现 BioFlow 技能
+
+在目标项目根目录执行 `bioflow init --workspace --dry-run` 查看计划，随后执行 `bioflow init --workspace`。该命令会同时准备项目规则、数据目录和本地程序。新会话可通过项目内 `.agents/skills` 的相对链接发现七项技能。已初始化的兼容工作区可以重复执行以补齐链接。旧版工作区先按[升级手册](UPGRADE.md)核对并升级项目内程序，再合并绘图技能的版本管理指引。仅执行 `bioflow init` 不挂载。请勿把这些技能另装到用户级技能目录。

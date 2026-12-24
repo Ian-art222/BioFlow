@@ -83,11 +83,14 @@ def test_installed_web(tmp_path, project_root, qc_chain, session):
     report = json.loads(check)["data"]
     assert report["verified"] and report["steps"] == 4
     assert report["omissions"] and not report["recomputable"]
-    for command in ("dashboard", "graph"):
-        html = subprocess.check_output(
-            [cli, command, "--format", "html"], cwd=project_root, env=env
-        )
-        assert b"<html" in html.lower() and b"cdn." not in html
+    html = subprocess.check_output(
+        [cli, "dashboard", "--format", "html"], cwd=project_root, env=env
+    )
+    assert b"<html" in html.lower() and b"cdn." not in html
+    removed = subprocess.run(
+        [cli, "graph", "--format", "html"], cwd=project_root, env=env, capture_output=True
+    )
+    assert removed.returncode != 0 and b"bioflow web" in removed.stdout + removed.stderr
     with subprocess.Popen(
         [cli, "--json", "web", "--port", "0"],
         cwd=project_root,

@@ -159,7 +159,8 @@ def test_version_source():
     from bioflow import __version__
 
     config = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text())
-    assert __version__ == "4.0.0"
+    assert __version__ == "4.2.0"
+    assert "/src/bioflow/services/versions.py" in config["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
     assert config["tool"]["hatch"]["version"]["path"] == "src/bioflow/__init__.py"
 
 

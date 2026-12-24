@@ -44,7 +44,7 @@ def _inventory(program: Path) -> dict[str, str]:
                 raise SafetyError("程序目录仅允许独立普通文件", details={"path": rel})
             if path.parent.name == "__pycache__" and path.suffix == ".pyc":
                 continue
-            web_asset = rel in {"BioFlow/bioflow/web/app.js", "BioFlow/bioflow/web/app.css"}
+            web_asset = rel in {"BioFlow/bioflow/web/app.js", "BioFlow/bioflow/web/dag.js", "BioFlow/bioflow/web/app.css"}
             if (
                 not web_asset
                 and rel not in {MANIFEST, "BioFlow/LICENSE", "BioFlow/VERSION"}

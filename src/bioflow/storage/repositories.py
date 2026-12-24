@@ -150,6 +150,18 @@ class Repository:
         )
         return event_id
 
+    def latest_archives(self):
+        return {row["artifact_id"]: dict(row) for row in self._all(
+            "SELECT artifact_id, plan_id, updated_at, rowid FROM file_operations "
+            "WHERE phase='moved' ORDER BY rowid"
+        )}
+
+    def version_events(self):
+        return [_event(row) for row in self._all(
+            "SELECT * FROM events WHERE target_type='result_version' "
+            "AND action IN ('version_added','version_selected') ORDER BY rowid"
+        )]
+
     def event_page(self, cursor):
         """Resume by row id and event identity, even after a server restart."""
         seq, _, identity = (cursor or "").partition("_")
@@ -774,6 +786,9 @@ class Repository:
             f" WHERE parent_run_id IN ({marks}) AND child_run_id IN ({marks})"
             " ORDER BY parent, child", (*ids, *ids)
         )]
+
+    def graph_methods(self) -> dict[str, str]:
+        return {r["id"]: r["method"] for r in self._all("SELECT id, method FROM runs")}
 
     def graph_nodes(
         self, *, ids: set[str] | None = None, module_id: str | None = None,

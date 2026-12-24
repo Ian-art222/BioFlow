@@ -1,4 +1,4 @@
-"""Loopback-only HTTP adapter. No project files are served."""
+"""Loopback-only HTTP adapter. Only explicitly registered PNG previews can return file bytes."""
 
 import json
 import re
@@ -9,11 +9,13 @@ from socketserver import TCPServer
 from urllib.parse import parse_qsl
 
 from ..core.errors import BioFlowError, NotFoundError, SafetyError, UsageError
+from ..services import versions
 from ..services.workbench import ReadOnlyProject
 
 HOST = "127.0.0.1"
 ASSETS = {
     "/": ("index.html", "text/html"),
+    "/dag.js": ("dag.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
@@ -152,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.respond(400, {"error": "invalid_query"})
                 except NotFoundError:
                     self.respond(404, {"error": "not_found"})
+            elif match := re.fullmatch(r"/api/graph(?:\?since=([a-zA-Z0-9_-]{1,64}))?", self.path):
+                self.respond(200, self.server.project.graph(match[1]))
             elif self.path.partition("?")[0] == "/api/trace":
                 try:
                     params = trace_params(self.path)
@@ -159,6 +163,25 @@ class Handler(BaseHTTPRequestHandler):
                     self.respond(400, {"error": "invalid_query"})
                     return
                 self.respond(200, self.server.project.trace(**params))
+            elif match := re.fullmatch(
+                r"/api/versions/(switch|restore|recycle|artifact)/([0-9a-f-]{36})", self.path
+            ):
+                with self.server.project.session() as session:
+                    try:
+                        preview = versions.inspect_action(session, match[1], match[2])
+                        self.respond(200, preview)
+                    except BioFlowError:
+                        self.respond(409, {"error": "preview_unavailable"})
+            elif self.path == "/api/versions":
+                with self.server.project.session() as session:
+                    self.respond(200, versions.history(session))
+            elif match := re.fullmatch(r"/api/preview/([0-9a-f-]{36})", self.path):
+                try:
+                    with self.server.project.session() as session:
+                        data = versions.png_preview(session, match[1])
+                    self.send_body(200, data, "image/png")
+                except (BioFlowError, OSError, ValueError):
+                    self.respond(404, {"error": "preview_unavailable"})
             elif self.path == "/api/overview":
                 self.respond(200, self.server.project.overview())
             elif self.path == "/api/review" and self.server.review:

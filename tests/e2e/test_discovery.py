@@ -234,7 +234,6 @@ def test_atomicity_and_html(session, cli_env, monkeypatch):
             plans.apply_plan(session, plan["id"], digest=plan["digest"])
     assert not session.repo.runs() and not session.repo.module_by_relpath("A")
     result = plans.apply_plan(session, plan["id"], digest=plan["digest"])
-    html = cli_env("graph", "--format", "html").stdout
-    assert all(rid in html for rid in result["run_ids"])
     graph = json.loads(cli_env("graph", "--format", "json").stdout)
+    assert set(result["run_ids"]) <= {n["run_id"] for n in graph["nodes"]}
     assert len(graph["edges"]) == 1

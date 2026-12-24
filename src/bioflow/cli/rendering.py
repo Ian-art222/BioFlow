@@ -458,3 +458,23 @@ def render_handoff(data: dict[str, Any]) -> None:
     if data["truncated"]:
         console.print("部分内容已省略。用 health 或 checkpoint show 核对详情。")
     console.print(Text(data["note"], style="dim"))
+
+
+def render_versions(data: dict[str, Any]) -> None:
+    rows = []
+    for version in data["versions"]:
+        state = "当前" if version["current"] else "历史" if version.get("selected") else "候选"
+        rows.append({
+            **version,
+            "title": f"{version['module']} / {version['name']} V{version['version']}",
+            "state": state,
+            "count": f"{version['archived']}/{len(version['files'])}",
+        })
+    render_rows("成果版本", rows, [
+        ("title", "成果"), ("state", "选择"), ("reason", "改动"),
+        ("count", "回收/总数"), ("run_id", "运行 ID"),
+    ])
+    if data["other"]:
+        render_rows("其他回收文件", data["other"], [
+            ("relpath", "原路径"), ("archived_at", "归档时间"), ("id", "成果 ID"),
+        ])

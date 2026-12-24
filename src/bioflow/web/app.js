@@ -1,6 +1,7 @@
 "use strict";
 const byId = id => document.getElementById(id);
 const labels = {
+  valid:"有效", invalidated:"已失效", unverified:"未校验", passed:"通过",
   registered:"已登记", running:"运行中", succeeded:"已完成", failed:"失败",
   interrupted:"中断", unknown:"未知", exploratory:"探索中", accepted:"已接受", rejected:"已拒绝"
 };
@@ -77,12 +78,16 @@ let cursor = "", timer, loading = false;
 const events = new Map();
 let snapshotCursor = "", revision = -1, observing = null, generation = 0;
 function pending() {
+  dag.pending();
+  graphRequest++;
+  graphRetry=false;
   ++traceRequest;
   ++claimRequest;
   byId("detail").hidden = true;
+  byId("pager").hidden = true;
   byId("claimRows").hidden = true;
   byId("claimStatus").textContent = "陈述依据待复核";
-  byId("traceScope").textContent = "追溯待复核";
+  byId("traceScope").textContent = focusRun ? "追溯待复核" : "";
   byId("health").textContent = "检查结果待复核";
   byId("observed").textContent = "总览待复核";
   byId("branches").textContent = "当前分支待复核";
@@ -102,8 +107,12 @@ async function observe() {
     if (data.revision !== revision || version !== generation) return;
     if (data.overview) {
       show(data.overview);
-      loadTrace();
+      void loadGraph(data.file_batch);
+      if (focusRun) loadTrace();
       loadClaims();
+      loadVersions();
+    } else if (graphRetry) {
+      void loadGraph(data.file_batch);
     }
     snapshotCursor = data.cursor;
     const watch = data.observation;
@@ -175,54 +184,53 @@ async function refresh(manual = false) {
 byId("refresh").addEventListener("click", () => refresh(true));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
-// Local graph as an adjacency list. Each run has one row, even with several parents.
-let traceRequest = 0, focusRun = "", offset = 0, filters = {};
+let traceRequest = 0, focusRun = "", offset = 0;
+let graphRequest = 0, graphRetry = false;
+const dag = createDag(id => {
+  focusRun=id;
+  offset=0;
+  ++traceRequest;
+  byId("detail").hidden=true;
+  byId("pager").hidden=true;
+  byId("projectChecks").hidden=!!id;
+  byId("clearSelection").hidden=!id;
+  byId("inspectorTitle").textContent=id ? "节点详情" : "项目检查";
+  byId("traceScope").textContent="";
+  byId("inspectorBody").scrollTop=0;
+  if (id) {
+    loadTrace();
+    if (matchMedia("(max-width: 960px)").matches) byId("inspector").scrollIntoView({block:"nearest"});
+  }
+});
+async function loadGraph(batch) {
+  const serial=++graphRequest;
+  graphRetry=false;
+  try {
+    const data=await read("/api/graph"+(dag.key() ? "?since="+dag.key() : ""));
+    if (serial!==graphRequest) return;
+    if (data.revision!==revision || data.file_batch!==batch) {
+      graphRetry=true;
+      return;
+    }
+    dag.update(data);
+  } catch {
+    if (serial!==graphRequest) return;
+    dag.pending();
+    graphRetry=true;
+    byId("graphCount").textContent="依赖图未同步，正在重试…";
+  }
+}
 function runButton(run) {
   const button = el("button", run.node + "  v" + run.version, "link");
   button.title = run.run_id;
-  button.addEventListener("click", () => navigate(run.run_id));
-  return button;
-}
-function navigate(run, start = 0) {
-  focusRun = run;
-  offset = start;
-  byId("traceTitle").focus();
-  loadTrace();
-}
-function updateOptions(id, items) {
-  const select = byId(id);
-  const value = select.value;
-  select.replaceChildren(select.options[0], ...items.map(item => new Option(item.name, item.id)));
-  select.value = value;
-}
-function drawGraph(data) {
-  const graph = byId("graph");
-  graph.replaceChildren();
-  const numbers = new Map(data.nodes.map((n,i) => [n.run_id, i+1]));
-  for (const node of data.nodes) {
-    const row = el("div", null, "vertex");
-    const label = el("div");
-    label.append(runButton(node), el("small", node.module + (node.shared ? " · 共享上游" : "")));
-    if (node.run_id === data.focus) row.classList.add("current");
-    const relatives = el("div", null, "connections");
-    for (const [from,to,caption] of [["child","parent","上游"],["parent","child","下游"]]) {
-      const edges = data.edges.filter(edge => edge[from] === node.run_id);
-      if (!edges.length) continue;
-      const line = el("p",caption + " ");
-      for (const edge of edges) {
-        const link = el("button", "#" + numbers.get(edge[to]), "link");
-        link.addEventListener("click", () => navigate(edge[to]));
-        line.append(link);
-      }
-      relatives.append(line);
+  button.addEventListener("click", () => {
+    dag.choose(run.run_id,true);
+    if (!matchMedia("(max-width: 960px)").matches) {
+      byId("traceTitle").focus();
+      byId("trace").scrollIntoView({block:"start"});
     }
-    row.append(el("span","#"+numbers.get(node.run_id),"muted"),label,relatives);
-    graph.append(row);
-  }
-  if (!data.nodes.length) graph.append(el("p","没有匹配的运行","empty"));
-  byId("pager").hidden = !offset && !data.more;
-  byId("prev").disabled = !offset;
-  byId("next").disabled = !data.more;
+  });
+  return button;
 }
 function drawDetail(data) {
   const panel = byId("detail");
@@ -230,6 +238,18 @@ function drawDetail(data) {
   if (!data.focus) return;
   const run = data.nodes[0];
   panel.replaceChildren(el("h3",run.node+"  v"+run.version),el("small",data.focus));
+  const fields=el("dl");
+  for (const [k,v] of [["分析方法",run.method],["运行状态",run.execution_status],
+      ["校验状态",run.validation_status],["有效性",run.validity],["科研审阅",run.review_status]]) {
+    fields.append(el("dt",k),el("dd",k==="分析方法" ? v : labels[v] || v));
+  }
+  panel.append(fields);
+  for (const [caption,from,to] of [["直接上游","child","parent"],["直接下游","parent","child"]]) {
+    const ids=new Set(data.edges.filter(e=>e[from]===data.focus).map(e=>e[to]));
+    if (!ids.size) continue;
+    panel.append(el("h3",caption));
+    for (const n of data.nodes) if (ids.has(n.run_id)) panel.append(runButton(n));
+  }
   const blocks = [
     ["续用检查", data.reasons.length ? "待复核 · "+data.reasons.join("、") : "通过"],
     ["登记参数",JSON.stringify(data.params, null, 2)],
@@ -243,37 +263,26 @@ function drawDetail(data) {
 }
 async function loadTrace() {
   const request = ++traceRequest;
-  const params = new URLSearchParams(focusRun ? {run:focusRun} : filters);
+  const params = new URLSearchParams({run:focusRun});
   params.set("offset",offset);
   const status = byId("traceScope");
   status.textContent = "正在读取局部图…";
   try {
     const data = await read("/api/trace?" + params);
     if (request !== traceRequest || data.revision !== revision) return;
-    if (data.modules) {
-      updateOptions("module",data.modules);
-      updateOptions("branch",data.branches);
-    }
-    drawGraph(data);
     drawDetail(data);
-    status.textContent = "修订 "+data.revision+" · "+(data.focus ? "当前运行与直接上下游" : "仅显示本页连线") +
-      " · 第 "+(1+offset/(data.focus ? 24 : 25))+" 页";
+    byId("pager").hidden=!offset && !data.more;
+    byId("prev").disabled=!offset;
+    byId("next").disabled=!data.more;
+    status.textContent="修订 "+data.revision+" · 直接依赖 第 "+(offset/24+1)+" 页";
   } catch {
     if (request !== traceRequest) return;
-    status.textContent = "追溯读取失败，请重新搜索。";
-    byId("graph").replaceChildren();
+    status.textContent="读取失败，请刷新项目。";
     byId("detail").hidden = byId("pager").hidden = true;
   }
 }
-byId("filters").addEventListener("submit", event => {
-  event.preventDefault();
-  filters = {};
-  for (const key of ["module","branch"]) if (byId(key).value) filters[key] = byId(key).value;
-  if (byId("query").value) filters.q = byId("query").value;
-  navigate("");
-});
-byId("prev").onclick = () => navigate(focusRun,offset-(focusRun ? 24 : 25));
-byId("next").onclick = () => navigate(focusRun,offset+(focusRun ? 24 : 25));
+byId("prev").onclick = () => { offset-=24; loadTrace(); };
+byId("next").onclick = () => { offset+=24; loadTrace(); };
 // Only the selected version expands its locators and checks.
 let claimRequest = 0, claimOffset = 0, claimPath = "", claimVersion = "";
 const relations = {supports:"支持", opposes:"反对", limits:"范围限制", unverified:"未验证"};
@@ -391,3 +400,128 @@ async function loadReview() {
   };
 }
 loadReview().catch(()=>{ byId("reviewOutcome").textContent="提案不可用，请在终端复核计划。"; });
+
+const gallery = byId("versionDialog"), selection = new Set();
+let editions = [], looseFiles = [], listRequest = 0, actionRequest = 0;
+byId("closeVersion").onclick = () => gallery.close();
+function openVersion(title) {
+  actionRequest++;
+  byId("versionTitle").textContent = title;
+  const body = byId("versionBody");
+  body.replaceChildren();
+  gallery.showModal();
+  return body;
+}
+function showFigures(rows) {
+  const grid = el("div", null, "compareGrid");
+  for (const item of rows) {
+    const figure = el("figure"), img = el("img");
+    img.alt = item.name + " · V" + item.version;
+    img.onerror = () => img.replaceWith(el("p","预览不可用，请核对 PNG 和登记指纹。","warn"));
+    img.src = "/api/preview/" + item.png_id;
+    figure.append(el("figcaption",img.alt + " · " + item.reason),img);
+    grid.append(figure);
+  }
+  openVersion(rows.length === 2 ? "对比图件" : "图件预览").append(grid);
+}
+byId("compare").onclick = () => showFigures(editions.filter(v => selection.has(v.run_id)));
+async function inspectVersion(title, action, id) {
+  const body = openVersion(title + "预览"), request = actionRequest;
+  body.textContent = "核对文件及引用…";
+  try {
+    const info = await read("/api/versions/" + action + "/" + id);
+    if (request !== actionRequest) return;
+    body.replaceChildren();
+    const restore = info.restore || info.items || [], archive = info.archive || info.candidates || [];
+    for (const [label, files] of [["还原至原位",restore],["移入回收站",archive],["保留原位",info.blocked || []]]) {
+      if (!files.length) continue;
+      body.append(el("h3",label+" · "+files.length));
+      for (const f of files) body.append(el("p",f.relpath+(f.reasons ? "　"+f.reasons.join("、") : "")));
+    }
+    if (info.conflicts?.length) {
+      body.append(el("p","原路径已被占用，不能覆盖。请先在项目中核对。","warn"));
+      return;
+    }
+    if (!archive.length && action === "recycle") return;
+    if (action === "switch") body.append(el("p","切换当前版本，保留原有科研审阅状态。"));
+    const command = action === "artifact" ? "artifact restore" : "version " + action;
+    body.append(el("h3","在项目终端生成计划"),el("pre","bioflow "+command+" "+id+" --prepare"),
+      el("p","核对计划中的文件范围，使用返回的计划 ID 和摘要确认。"),
+      el("pre","bioflow plan apply PLAN_ID --digest DIGEST"));
+  } catch {
+    if (request === actionRequest) body.textContent = "无法预览。请刷新项目并在终端核对文件状态。";
+  }
+}
+function versionButton(title, fn) {
+  const button = el("button",title);
+  button.onclick = fn;
+  return button;
+}
+function renderVersions() {
+  const rows = byId("versionRows"), trashOnly = byId("versionScope").value === "trash";
+  rows.replaceChildren();
+  const update = () => {
+    byId("compare").disabled = selection.size !== 2;
+    for (const box of rows.querySelectorAll("input")) box.disabled = !box.checked && selection.size >= 2;
+  };
+  for (const item of editions) {
+    if (trashOnly && !item.archived) continue;
+    const row = el("div",null,"edition"), info = el("div"), details = el("details");
+    const state = item.current ? "当前" : item.selected ? "历史" : "候选";
+    info.append(el("strong",item.module+" / "+item.name+" · V"+item.version+"　"+state),
+      el("p",item.reason),el("small", (item.archived_at || item.created_at).replace("T"," ")+
+      (item.archived ? " · 已回收 "+item.archived+" 件 · "+sizeLabel(item.archived_bytes) : " · 登记")));
+    if (item.archive_reason) info.append(el("p", "最近回收 · " + item.archive_reason, "muted"));
+    details.append(el("summary","查看 "+item.files.length+" 个文件"));
+    for (const file of item.files) details.append(el("p",file.relpath+" · "+
+      ({present:"原位",archived:"回收站",missing:"缺失",purged:"已永久删除"}[file.storage_status] || "未知")));
+    info.append(details);
+    row.append(info);
+    if (item.png_id) {
+      const box = el("input"), label = el("label");
+      box.type = "checkbox";
+      box.checked = selection.has(item.run_id);
+      box.onchange = () => {
+        if (box.checked) selection.add(item.run_id); else selection.delete(item.run_id);
+        update();
+      };
+      label.append(box,"对比");
+      row.append(label,versionButton("预览",()=>showFigures([item])));
+    }
+    const action = (name, key) => row.append(versionButton(name,()=>inspectVersion(name,key,item.run_id)));
+    if (item.archived) action("还原","restore");
+    if (!item.current) {
+      if (item.files.some(f=>f.storage_status==="present")) action("回收","recycle");
+      action("设为当前","switch");
+    }
+    rows.append(row);
+  }
+  for (const file of looseFiles) {
+    const row = el("div",null,"edition");
+    row.append(el("div",file.relpath+" · "+sizeLabel(file.size_bytes)),
+      versionButton("还原",()=>inspectVersion("还原","artifact",file.id)));
+    rows.append(row);
+  }
+  if (!rows.childElementCount) rows.append(el("p",trashOnly ? "回收站为空。" :
+    "尚无成果版本。在项目终端运行 bioflow version add RUN_ID --reason \"初版\" 登记。","muted"));
+  update();
+}
+function sizeLabel(bytes) {
+  return bytes < 1024 ? bytes+" B" : bytes < 1048576 ? (bytes/1024).toFixed(1)+" KiB" : (bytes/1048576).toFixed(1)+" MiB";
+}
+byId("versionScope").onchange = () => {selection.clear(); renderVersions();};
+async function loadVersions() {
+  const request = ++listRequest;
+  try {
+    const data = await read("/api/versions");
+    if (request !== listRequest || data.revision !== revision) return;
+    editions = data.versions;
+    looseFiles = data.other;
+    const count = editions.reduce((n,v)=>n+v.archived,looseFiles.length);
+    const bytes = editions.reduce((n,v)=>n+v.archived_bytes,looseFiles.reduce((n,v)=>n+v.size_bytes,0));
+    byId("trashSummary").textContent = "回收站 "+count+" 件 · "+sizeLabel(bytes);
+    renderVersions();
+  } catch {
+    if (request === listRequest) byId("trashSummary").textContent = "版本列表未同步，请刷新项目。";
+  }
+}

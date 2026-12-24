@@ -261,9 +261,17 @@ def register_run(session: Session, node_id: str, spec: RunSpec) -> dict[str, Any
 
 
 def finish_run(session: Session, run_id: str, spec: FinishSpec) -> dict[str, Any]:
-    return _apply_run_request(
+    result = _apply_run_request(
         session, "finish", run_id, spec, lambda tx: _finish_run(session, tx, run_id, spec)
     )
+    if result["run"]["execution_status"] == "succeeded" and any(
+        a["kind"] == "figure" and a["storage_status"] == "present"
+        and a["fingerprint"].get("sha256") for a in result["outputs"]
+    ):
+        from .versions import finish_hint
+
+        result["version_hint"] = finish_hint(session, result["run"])
+    return result
 
 
 def _register_run(session: Session, tx: WriteTx, node_id: str, spec: RunSpec) -> dict[str, Any]:

@@ -28,6 +28,11 @@ def test_portable_project_layout(tmp_path):
         assert result.exit_code == 0, result.output
         assert not (project / "agent.md").exists()
         rules = (project / "AGENTS.md").read_text()
+        figures = (project / "Bio-skill/bioflow-figures/SKILL.md").read_text()
+        for guide in (rules, figures):
+            assert "PNG 预览图" in guide and "![" in guide
+            assert "PDF、SVG" in guide and "绝对路径" in guide
+        assert "Word、Excel、PPT 和 PDF" in rules and "最终回复" in rules
         links = re.findall(r"\]\((Bio-skill/[^)]+/SKILL.md)\)", rules)
         assert len(set(links)) == 7
         assert all((project / link).is_file() for link in links)
@@ -166,3 +171,58 @@ def test_workspace_does_not_mask_legacy_rules(tmp_path):
     assert initialize(tmp_path).exit_code == 0
     assert not (tmp_path / "AGENTS.md").exists()
     assert tools.open_project(tmp_path)["data"]["documents"]["rules"]["text"] == "项目特有的规则"
+
+
+def test_workspace_codex_skills(tmp_path):
+    root = tmp_path / "scoped"
+    links = root / ".agents/skills"
+    plan = json.loads(initialize(root, "--dry-run").stdout)["data"]
+    assert len([a for a in plan["actions"] if a["action"] == "symlink"]) == 7
+    assert not root.exists()
+    (links / "custom").mkdir(parents=True)
+    assert initialize(root).exit_code == 0
+    assert (links / "custom").is_dir()
+    for skill in (root / "Bio-skill").glob("bioflow-*"):
+        link = links / skill.name
+        assert link.is_symlink() and not link.readlink().is_absolute()
+        assert link.samefile(skill)
+    moved = root.rename(tmp_path / "moved")
+    assert (moved / ".agents/skills/bioflow-project/SKILL.md").is_file()
+    assert not json.loads(initialize(moved).stdout)["data"]["created_paths"]
+
+
+def test_workspace_skill_mount_conflict(tmp_path):
+    root = tmp_path / "conflict"
+    target = root / ".agents/skills/bioflow-analysis"
+    target.mkdir(parents=True)
+    assert initialize(root).exit_code != 0
+    assert not (root / "bioflow.yaml").exists()
+    assert target.is_dir() and not target.is_symlink()
+
+
+def test_plain_init_has_no_skill_mount(tmp_path):
+    root = tmp_path / "ordinary"
+    result = CliRunner().invoke(app, ["--project", str(root), "init"])
+    assert result.exit_code == 0
+    assert not (root / ".agents").exists()
+
+
+def test_mounts_for_prior_intact_workspace(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from bioflow.services import scaffold
+
+    root = tmp_path / "prior"
+    assets = scaffold._assets
+    rel = "BioFlow/bioflow/services/scaffold.py"
+    previous = b"# previous release\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(scaffold, "_assets", lambda: {**assets(), rel: previous})
+        assert initialize(root).exit_code == 0
+    link = root / ".agents/skills/bioflow-analysis"
+    link.unlink()
+    monkeypatch.setattr(scaffold, "PRIOR_SCAFFOLD", sha256(previous).hexdigest(), raising=False)
+    assert initialize(root).exit_code == 0
+    assert link.is_symlink() and (root / rel).read_bytes() == previous
+    (root / rel).write_bytes(b"# unknown\n")
+    assert initialize(root).exit_code != 0

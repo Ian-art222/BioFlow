@@ -1,41 +1,44 @@
-# BioFlow 4.0.0
+# BioFlow 4.2.0
 
-适用于 Linux x86_64 单机科研项目、分析流程和 AI Agent 上下文管理。支持 Python 3.11、3.12 和本地文件系统，状态库沿用 schema 4。
+2026-12-24 · Linux x86_64 · Python 3.11 / 3.12 · SQLite schema 4
 
-## 如何开始
+这次更新让同一幅图的多次修订可以成组管理。打开 `bioflow web`，在「回收站」勾选两个版本即可并排查看 PNG。选择「还原」可以只找回原文件，选择「设为当前」可以重新采用历史版本并预览旧版回收范围。
 
-从本次 GitHub Release 下载 wheel、sdist 和 SHA256SUMS-4.0.0，在同一目录核验。离线安装需要预先备好与平台和解释器匹配的依赖。请将 WHEELS 指向该目录。
+## 从 4.0.0 升级后有哪些变化
+
+- **成果版本**　同一分析节点下，每版使用独立运行和输出路径。用 `bioflow version add RUN_ID --reason "本版改动"` 登记。第一版成为当前版，后续版本先作为候选。用 `bioflow version list` 查看版本和回收情况。
+- **项目回收站**　切换前先预览还原、回收及保留清单。共享文件和受保护文件留在原位，原路径被占用时拒绝覆盖。可用 `--keep N` 保留最近使用的版本，0 表示全部保留。移动须由本地 CLI 按计划和摘要确认，回收站不会自动清空。
+- **图件交付**　明确标为 `figure` 的自有、未保护 PNG、PDF、SVG、TIFF、JPEG 在 16 MiB 以内可登记强摘要。工作台只提供版本组内通过核验的 PNG 预览。项目绘图指引要求在对话中展示 PNG，并提供矢量文件及办公文档的本地链接。
+- **实时依赖图**　整合此前 4.1.0 开发版的图形工作台，可搜索、筛选、缩放和追溯上下游。原 `bioflow graph --format html` 已移除，请改用 `bioflow web`。tree、JSON、DOT、Mermaid 和其他 HTML 报告保留。
+- **Codex 接入**　`bioflow init --workspace` 在项目内挂载七项技能。普通初始化不挂载。未扩大 MCP 写入权限。
+
+[版本操作示例](https://github.com/Ian-art222/BioFlow/blob/v4.2.0/README.md#成果版本与回收站) · [更新记录](https://github.com/Ian-art222/BioFlow/compare/v4.0.0...v4.2.0)
+
+## 安装与升级
+
+下载下方的 wheel、tar.gz 和 SHA256SUMS-4.2.0 到同一目录。校验时使用发行附件中的 tar.gz。离线安装前将 WHEELS 设为已备齐依赖的本地目录。
 
 ```bash
 set -eu
-sha256sum -c SHA256SUMS-4.0.0
-python3.12 -m venv "$HOME/.venvs/bioflow-4.0.0"
-source "$HOME/.venvs/bioflow-4.0.0/bin/activate"
-python -m pip install --no-index --find-links "${WHEELS:?}" './bioflow-4.0.0-py3-none-any.whl[mcp,validation]'
+sha256sum -c SHA256SUMS-4.2.0
+python3.12 -m venv "$HOME/.venvs/bioflow-4.2.0"
+source "$HOME/.venvs/bioflow-4.2.0/bin/activate"
+python -m pip install --no-index --find-links "${WHEELS:?}" './bioflow-4.2.0-py3-none-any.whl[mcp,validation]'
 python -m pip check
 bioflow --version
-demo="$(mktemp -d)"
-bioflow --project "$demo" init
-bioflow --project "$demo" --json status
 ```
 
-升级 1.0.7 前停止所有写入，备份整个项目并保留旧程序。在副本预演升级。数据库恢复、程序回滚和科研文件恢复是三个独立操作。详见[升级与恢复](https://github.com/Ian-art222/BioFlow/blob/v4.0.0/docs/UPGRADE.md)。
-
-## 主要变化
-
-- 统一 CLI、MCP、Web、检查点及恢复的文件校验。受控小文件原位改写会触发复核，必需依赖的风险沿下游传播，历史运行结果保留。
-- 本地 Web 支持双标签同步、失效游标重读和过期响应保护。归档和恢复按操作标识区分已登记确认、补登记和结案。
-- 支持检查点、任务记忆、证据审阅和变更提案。科学结论仍由人员确认。未扩展 MCP 写入权限，检查点写入使用本机 CLI。
+升级前停止写入，备份整个项目并保留旧程序。在项目副本中运行 `bioflow workspace upgrade --dry-run`，核对计划后再升级。外部 CLI 更新不会自动更换项目内程序或覆盖个人指引。已有弱指纹不会自动升级，旧图也不会自动移动。详见[升级与恢复](https://github.com/Ian-art222/BioFlow/blob/v4.2.0/docs/UPGRADE.md)。
 
 ## 验证范围和限制
 
-Python 3.11、3.12 各自离线安装 wheel 和 sdist，在合成项目验证 CLI、只读 MCP、本地 Web、旧版升级、迁移、数据库恢复及程序回滚。每格合并主机与隔离浏览器测试后覆盖 903 项及 40 个子测试。详见[发布检查清单](https://github.com/Ian-art222/BioFlow/blob/v4.0.0/docs/RELEASE_CHECKLIST.md)。
+全量测试通过 833 项，0 失败、0 跳过。在 Linux、Python 3.12 环境验证两种发行包，从 4.0.0 和 4.1.0 开发版分别演练升级、CLI/MCP/Web 查询、备份恢复及程序回滚。详见[发布检查清单](https://github.com/Ian-art222/BioFlow/blob/v4.2.0/docs/RELEASE_CHECKLIST.md)。
 
-Web 使用 IPv4 回环和本地资源。历史 Firefox 会话出现过外联，触发原因未完全确定。严格离线环境须对服务、浏览器、驱动、解析器及子进程实施系统级网络隔离。尚无独立网络隔离认证。真实模型配对、效率及 Token 节约率尚未验证。HPC、NFS 及跨主机并发暂不支持。
+工作台仅绑定 IPv4 回环地址，同机用户可能看到项目数据和已登记图片。请仅在可信设备使用。严格离线环境需另行隔离浏览器和子进程。HPC、NFS 和跨主机写入暂不支持。详见[已知限制](https://github.com/Ian-art222/BioFlow/blob/v4.2.0/docs/LIMITATIONS.md)。
 
 ## SHA-256
 
 ```text
-2152305faa23f964f9a435492580db82e809ab75f4273c8dbec85bfdc321c368  bioflow-4.0.0-py3-none-any.whl
-a93042b51275c0f7d7fe670cda115f1ca7dd35c9c9b9fd4a7e6b6ad0b4c65ea9  bioflow-4.0.0.tar.gz
+d1be49efe145993ef556695441d81e219584540d330d17f15781c10a70f47a9b  bioflow-4.2.0-py3-none-any.whl
+63834bab23e788d1f4ed3655610dfd1c143a4aa316bf6fbdada800076eea9357  bioflow-4.2.0.tar.gz
 ```

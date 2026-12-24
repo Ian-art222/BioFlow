@@ -22,11 +22,15 @@ from ..core.fingerprints import fingerprint_matches
 from ..core.paths import resolve_project_path
 from ..runtime import Session
 from ..storage.repositories import Repository
-from .artifacts import artifact_availability, controlled_text, reuse_issue
+from .artifacts import artifact_availability, digest_allowed, reuse_issue
 
 
 def _classify(session: Session, op: dict[str, Any]) -> dict[str, Any]:
-    restore = session.repo.plan(op["plan_id"])["kind"] == "restore"
+    plan = session.repo.plan(op["plan_id"])
+    restore = plan["kind"] == "restore" or (
+        plan["kind"] == "version_switch"
+        and op["artifact_id"] in plan["plan"]["restore_ids"]
+    )
     artifact = session.repo.find_artifact(op["artifact_id"]) if op["artifact_id"] else None
     source_exists = dest_exists = True
     fingerprint_ok = False
@@ -43,7 +47,7 @@ def _classify(session: Session, op: dict[str, Any]) -> dict[str, Any]:
             and artifact["storage_status"] in {"present", "archived"}
             and not artifact["protected"]
             and artifact["ownership"] == "owned"
-            and controlled_text(original, artifact["kind"], artifact["fingerprint"].get("size"))
+            and digest_allowed(original, artifact["kind"], artifact["fingerprint"].get("size"))
             and dest_exists
             and dest.stat().st_nlink == 1
             and fingerprint_matches(artifact["fingerprint"], dest, strong=True)
@@ -129,7 +133,7 @@ def scan(session: Session) -> dict[str, Any]:
     for plan in repo.plans():
         if plan["status"] not in {"applying", "partial", "failed"}:
             continue
-        if plan["kind"] not in {"archive", "restore"}:
+        if plan["kind"] not in {"archive", "restore", "version_switch"}:
             continue
         ops = repo.file_operations(plan["id"])
         in_flight_artifacts.update(op["artifact_id"] for op in ops)
@@ -311,6 +315,11 @@ def apply_frozen(session, tx, preview):
         done = all(op["phase"] in {"moved", "restored"} for op in operations)
         done = done and not any(item.get("plan_id") == plan_id for item in skipped)
         if done:
+            plan = repo.plan(plan_id)
+            if plan["kind"] == "version_switch":
+                from .versions import select
+
+                select(session, tx, plan)
             repo.update_plan(plan_id, status="applied")
             applied.append({"kind": "plan", "plan_id": plan_id, "action": "mark_applied"})
         else:
