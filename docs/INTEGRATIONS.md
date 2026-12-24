@@ -859,7 +859,7 @@ bioflow graph --format dot       # 交给 Graphviz：dot -Tpng graph.dot -o grap
 bioflow graph --format json      # 脚本处理
 ```
 
-用 `bioflow web --port 0` 打开[实时依赖图](../README.md#交互式分析依赖图)。每个点代表一个运行版本，箭头从上游指向下游。多个运行可共享同一上游。
+用 `bioflow web --port 0` 打开[实时依赖图](USER_GUIDE.md#交互式分析依赖图)。每个点代表一个运行版本，箭头从上游指向下游。多个运行可共享同一上游。
 
 ## 6. 依赖修正与影响评估
 

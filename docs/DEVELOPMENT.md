@@ -1083,3 +1083,7 @@ BIOFLOW_TEST_GECKODRIVER=/snap/bin/geckodriver .venv/bin/python -m pytest --tb=s
 先更新版本和 sdist 清单测试，确认旧版 4.1.0 在版本断言失败。更新至 4.2.0，将版本管理服务列入源码包，保留 schema 4。工作区补挂技能依旧核对文件摘要和对应程序清单。补齐发行说明、升级文档及限制。
 
 全量 pytest 一次通过 833 项，无失败或跳过，用时 421.56 秒，含 Firefox 交互和实际 wheel 交付。安装版定向测试在 wheel、sdist 环境各通过 54 项。两种发行包从 4.0.0 和 4.1.0 分别升级并回滚成功。源码包重建 wheel 与发行 wheel 字节相同。暂存区单独导出后复核两个发行包通过。详见[发布核查](RELEASE_CHECKLIST.md)。
+
+## 4.2.0 发布后文档整理
+
+README 从 736 行精简至 32 行，详细说明移至 [使用手册](USER_GUIDE.md)。已检查首页及手册的本地链接与章节锚点，pytest tests/dev/test_release_check.py 共 6 项通过。未改动程序或已发布的附件。
